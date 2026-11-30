@@ -5,6 +5,8 @@ export const ROOM_ITEM_NAMES = ['Rug', 'Desk', 'Plant', 'Barricade']
 export const ROOM_ITEM_COSTS = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
 export const BARRICADE_DURABILITY = 3
 export const BARRICADE_REPAIR_COST = 5
+export const FURNITURE_DURABILITY = 4
+export const ENTRY_DURABILITY = 5
 export const BOSS_BOOSTERS = [
   { type: 'focus-shield', name: 'Focus Shield', effect: 'Absorbs the next 2 boss hits', hotkey: '1' },
   { type: 'overdrive-spark', name: 'Overdrive Spark', effect: '2x player and pet damage for 10 seconds', hotkey: '2' },
@@ -56,8 +58,55 @@ export const ROOM_HIDING_SPOTS = {
   kitchen: { col: 8.5, row: 8.5, furnitureId: 'kitchen-table' },
 }
 
-export function isBuiltInFurnitureTile(roomId, col, row) {
-  return ROOM_FURNITURE[roomId]?.some((prop) => (
+export function getRoomFurniture(roomId, furnitureState = {}) {
+  const saved = furnitureState && typeof furnitureState === 'object' && !Array.isArray(furnitureState)
+    ? furnitureState
+    : {}
+  return (ROOM_FURNITURE[roomId] || []).map((prop) => ({
+    ...prop,
+    ...(Number.isInteger(saved[prop.id]?.col) ? { col: saved[prop.id].col } : {}),
+    ...(Number.isInteger(saved[prop.id]?.row) ? { row: saved[prop.id].row } : {}),
+    ...(Number.isInteger(saved[prop.id]?.durability)
+      ? { durability: Math.max(0, Math.min(FURNITURE_DURABILITY, saved[prop.id].durability)) }
+      : {}),
+  }))
+}
+
+export function normalizeRoomFurniture(roomId, source = {}) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
+  const defaults = ROOM_FURNITURE[roomId] || []
+  return Object.fromEntries(defaults.flatMap((prop) => {
+    const saved = source[prop.id]
+    if (!saved || typeof saved !== 'object') return []
+    const col = Number.isInteger(saved.col) ? saved.col : prop.col
+    const row = Number.isInteger(saved.row) ? saved.row : prop.row
+    const furniture = {
+      col: Math.max(0, Math.min(ROOM_GRID.columns - prop.columns, col)),
+      row: Math.max(0, Math.min(ROOM_GRID.rows - prop.rows, row)),
+    }
+    if (Number.isInteger(saved.durability)) {
+      furniture.durability = Math.max(0, Math.min(FURNITURE_DURABILITY, saved.durability))
+    }
+    return [[prop.id, furniture]]
+  }))
+}
+
+export function normalizeRoomEntryHealth(roomId, source = {}) {
+  const cleanGroup = (group, ids) => Object.fromEntries(ids.map((id) => {
+    const health = source?.[group]?.[id]
+    return [id, Number.isInteger(health) ? Math.max(0, Math.min(ENTRY_DURABILITY, health)) : ENTRY_DURABILITY]
+  }))
+  const room = HOUSE_ROOMS[roomId]
+  if (!room) return { doors: {}, windows: {}, walls: {} }
+  return {
+    doors: cleanGroup('doors', room.doors.map((door) => door.id)),
+    windows: cleanGroup('windows', (room.windows || []).map((window) => window.id)),
+    walls: cleanGroup('walls', ['back', 'left', 'right', 'front']),
+  }
+}
+
+export function isBuiltInFurnitureTile(roomId, col, row, furniture = ROOM_FURNITURE[roomId]) {
+  return furniture?.some((prop) => (
     col >= prop.col
     && col < prop.col + prop.columns
     && row >= prop.row
@@ -65,7 +114,7 @@ export function isBuiltInFurnitureTile(roomId, col, row) {
   )) || false
 }
 
-export function getRoomPetHidingSpot(roomId, items = {}) {
+export function getRoomPetHidingSpot(roomId, items = {}, furnitureState = {}) {
   const preferred = ROOM_HIDING_SPOTS[roomId]
   if (!preferred) return null
   const offsets = [
@@ -80,7 +129,7 @@ export function getRoomPetHidingSpot(roomId, items = {}) {
     if (
       col < 0.5 || col >= ROOM_GRID.columns - 0.5
       || row < 0.5 || row >= ROOM_GRID.rows - 0.5
-      || isBuiltInFurnitureTile(roomId, tileCol, tileRow)
+      || isBuiltInFurnitureTile(roomId, tileCol, tileRow, getRoomFurniture(roomId, furnitureState))
     ) continue
     const placed = items[`${tileCol}:${tileRow}`]
     if (placed?.type === 'Desk' || (placed?.type === 'Barricade' && (placed.durability ?? BARRICADE_DURABILITY) > 0)) continue
@@ -125,6 +174,7 @@ export const HOUSE_ROOMS = {
       { id: 'pet', col: 2, row: 6, title: 'Pet Corner', action: 'Cheer up your companion for a morale boost.' },
       { id: 'build', col: 11, row: 8, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
     ],
+    windows: [{ id: 'living-back-window', wall: 'back', col: 3.5, width: 2 }],
     doors: [
       { id: 'bedroom-door', title: 'Bedroom', col: 13, row: 2, to: 'bedroom', toCol: 1, toRow: 2 },
       { id: 'bathroom-door', title: 'Bathroom', col: 13, row: 7, to: 'bathroom', toCol: 1, toRow: 7 },
@@ -140,6 +190,7 @@ export const HOUSE_ROOMS = {
     spots: [
       { id: 'closet', col: 3, row: 1, title: 'Closet Door', action: 'Inspect the Closet Villain’s current threat level.' },
     ],
+    windows: [{ id: 'bedroom-back-window', wall: 'back', col: 7.5, width: 2 }],
     doors: [
       { id: 'bedroom-door', title: 'Living Room', col: 0, row: 2, to: 'living', toCol: 12, toRow: 2 },
     ],
@@ -152,6 +203,7 @@ export const HOUSE_ROOMS = {
     spots: [
       { id: 'self-care', col: 4, row: 4, title: 'Sink / Self-Care', action: 'Take a moment for a small self-care boost.' },
     ],
+    windows: [{ id: 'bathroom-back-window', wall: 'back', col: 6.5, width: 2 }],
     doors: [
       { id: 'bathroom-door', title: 'Living Room', col: 0, row: 7, to: 'living', toCol: 12, toRow: 7 },
     ],
@@ -164,6 +216,7 @@ export const HOUSE_ROOMS = {
     spots: [
       { id: 'prep-counter', col: 9, row: 1, title: 'Prep Counter', action: 'Check the counter and plan a small next step.' },
     ],
+    windows: [{ id: 'kitchen-back-window', wall: 'back', col: 4.5, width: 2 }],
     doors: [
       { id: 'kitchen-door', title: 'Living Room', col: 13, row: 2, to: 'living', toCol: 1, toRow: 2 },
     ],
@@ -181,6 +234,8 @@ export function makeEmptyHouseRooms() {
     name: HOUSE_ROOMS[id].name,
     doors: HOUSE_ROOMS[id].doors,
     items: {},
+    furniture: {},
+    entryHealth: normalizeRoomEntryHealth(id),
   }]))
 }
 

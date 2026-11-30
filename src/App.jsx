@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BARRICADE_DURABILITY,
   BARRICADE_REPAIR_COST,
   BOSS_BOOSTERS,
+  ENTRY_DURABILITY,
   findWalkPath,
   gridToScreen,
   HOUSE_ROOM_IDS,
   HOUSE_ROOMS,
+  FURNITURE_DURABILITY,
+  getRoomFurniture,
   getRoomPetHidingSpot,
   isBuiltInFurnitureTile,
   OUTSIDE_SPOTS as outsideSpots,
@@ -19,6 +22,8 @@ import {
   makeDefaultCompanion,
   makeEmptyHouseRooms,
   normalizeBoosters,
+  normalizeRoomEntryHealth,
+  normalizeRoomFurniture,
   outsideMetrics,
   roomMetrics,
   screenToGrid,
@@ -129,11 +134,25 @@ function isBlockingItem(item) {
       && (Number.isInteger(item?.durability) ? item.durability : BARRICADE_DURABILITY) > 0)
 }
 
+function furnitureNearEntry(prop, col, row) {
+  const gapCol = Math.max(prop.col - col, 0, col - (prop.col + prop.columns - 1))
+  const gapRow = Math.max(prop.row - row, 0, row - (prop.row + prop.rows - 1))
+  return Math.hypot(gapCol, gapRow) <= 1.25
+}
+
+function entrySide(entry, kind) {
+  if (kind === 'window') return entry.wall
+  if (entry.col === 0) return 'left'
+  if (entry.col === roomGrid.columns - 1) return 'right'
+  if (entry.row === 0) return 'back'
+  return 'front'
+}
+
 function isRoomDoorTile(roomId, col, row) {
   return HOUSE_ROOMS[roomId]?.doors.some((door) => door.col === col && door.row === row) || false
 }
 
-function normalizeRoomItems(source, roomId) {
+function normalizeRoomItems(source, roomId, furniture = ROOM_FURNITURE[roomId]) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
   return Object.fromEntries(Object.entries(source).flatMap(([key, raw]) => {
     const coordinates = key.split(':')
@@ -144,7 +163,7 @@ function normalizeRoomItems(source, roomId) {
       !roomItemNames.includes(type)
       || !Number.isInteger(col) || col < 0 || col >= roomGrid.columns
       || !Number.isInteger(row) || row < 0 || row >= roomGrid.rows
-      || isBuiltInFurnitureTile(roomId, col, row)
+      || isBuiltInFurnitureTile(roomId, col, row, furniture)
     ) return []
     return [[key, {
       type,
@@ -188,9 +207,12 @@ function readWorldSave() {
     }
     if (parsed.rooms && typeof parsed.rooms === 'object' && !Array.isArray(parsed.rooms)) {
       HOUSE_ROOM_IDS.forEach((id) => {
+        const furniture = normalizeRoomFurniture(id, parsed.rooms[id]?.furniture)
         rooms[id] = {
           ...rooms[id],
-          items: normalizeRoomItems(parsed.rooms[id]?.items, id),
+          items: normalizeRoomItems(parsed.rooms[id]?.items, id, getRoomFurniture(id, furniture)),
+          furniture,
+          entryHealth: normalizeRoomEntryHealth(id, parsed.rooms[id]?.entryHealth),
         }
       })
     } else {
@@ -277,6 +299,8 @@ function App() {
   const [selectedRoomItem, setSelectedRoomItem] = useState('Walk')
   const [selectedItemColor, setSelectedItemColor] = useState('#626d79')
   const [buildMode, setBuildMode] = useState(false)
+  const [rearrangeMode, setRearrangeMode] = useState(false)
+  const [rearrangeSelection, setRearrangeSelection] = useState(null)
   const [defenseMode, setDefenseMode] = useState(false)
   const [worldScore, setWorldScore] = useState(0)
   const [worldNotice, setWorldNotice] = useState('')
@@ -321,6 +345,8 @@ function App() {
     && !Array.isArray(worldData.rooms[currentRoom].items)
     ? worldData.rooms[currentRoom].items
     : emptyRoomItems
+  const roomFurnitureState = worldData?.rooms?.[currentRoom]?.furniture
+  const roomFurniture = useMemo(() => getRoomFurniture(currentRoom, roomFurnitureState), [currentRoom, roomFurnitureState])
 
   const commitWorldData = useCallback((nextData) => {
     worldDataRef.current = nextData
@@ -367,7 +393,7 @@ function App() {
         ...companion,
         isHiding: true,
         hideRoom,
-        hideSpot: getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items),
+        hideSpot: getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items, currentWorldData.rooms?.[hideRoom]?.furniture),
         followUntil: 0,
       }
       setWorldNotice('The closet threat spooked your companion. Search the rooms to comfort them.')
@@ -380,7 +406,7 @@ function App() {
     const companion = currentWorldData.companion || makeDefaultCompanion()
     if (companion.isHiding) return
     const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
-    const hideSpot = getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items)
+    const hideSpot = getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items, currentWorldData.rooms?.[hideRoom]?.furniture)
     persistCompanion({ ...companion, isHiding: true, hideRoom, hideSpot, followUntil: 0 })
     setWorldNotice(message)
   }, [persistCompanion])
@@ -508,7 +534,7 @@ function App() {
       const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
       nextCompanion.isHiding = true
       nextCompanion.hideRoom = hideRoom
-      nextCompanion.hideSpot = getRoomPetHidingSpot(hideRoom, worldData.rooms?.[hideRoom]?.items)
+      nextCompanion.hideSpot = getRoomPetHidingSpot(hideRoom, worldData.rooms?.[hideRoom]?.items, worldData.rooms?.[hideRoom]?.furniture)
     }
     const badge = `Closet Villain · ${new Date().toLocaleDateString()}`
     commitWorldData({
@@ -932,6 +958,51 @@ function App() {
           context.lineTo(x, metrics.originY)
           context.stroke()
         }
+        ;(room.windows || []).filter((window) => window.wall === 'back').forEach((window) => {
+          const windowWidth = window.width * metrics.tileWidth
+          const windowHeight = backWallHeight * 0.72
+          const left = metrics.originX + window.col * metrics.tileWidth
+          const top = metrics.originY - backWallHeight * 0.9
+          const windowHealth = worldData.rooms?.[currentRoom]?.entryHealth?.windows?.[window.id] ?? ENTRY_DURABILITY
+          context.fillStyle = '#6f4f3d'
+          context.fillRect(left - 4, top - 4, windowWidth + 8, windowHeight + 12)
+          context.fillStyle = '#d5b987'
+          context.fillRect(left, top, windowWidth, windowHeight)
+          const paneWidth = (windowWidth - 8) / 2
+          const paneHeight = windowHeight - 8
+          context.fillStyle = '#8ed3ec'
+          context.fillRect(left + 3, top + 3, paneWidth, paneHeight)
+          context.fillRect(left + paneWidth + 5, top + 3, paneWidth, paneHeight)
+          if (windowHealth === 0) {
+            context.strokeStyle = '#e9f4f4'
+            context.lineWidth = 1.4
+            context.beginPath()
+            context.moveTo(left + windowWidth * 0.58, top + 3)
+            context.lineTo(left + windowWidth * 0.42, top + windowHeight * 0.44)
+            context.lineTo(left + windowWidth * 0.65, top + windowHeight * 0.62)
+            context.lineTo(left + windowWidth * 0.53, top + windowHeight - 3)
+            context.stroke()
+          }
+          const glow = context.createLinearGradient(left, top, left + windowWidth, top + windowHeight)
+          glow.addColorStop(0, 'rgba(255,255,255,.62)')
+          glow.addColorStop(0.48, 'rgba(244,251,255,.08)')
+          glow.addColorStop(1, 'rgba(116,172,226,.32)')
+          context.fillStyle = glow
+          context.fillRect(left + 3, top + 3, windowWidth - 6, windowHeight - 6)
+          context.fillStyle = '#f1d8a8'
+          context.fillRect(left + windowWidth / 2 - 2, top + 2, 4, windowHeight - 4)
+          context.fillRect(left + 2, top + windowHeight / 2 - 2, windowWidth - 4, 4)
+          context.fillStyle = '#f1e0bd'
+          context.fillRect(left - 5, top + windowHeight, windowWidth + 10, 5)
+          if (windowHealth < ENTRY_DURABILITY) {
+            context.font = 'bold 7px system-ui'
+            context.textAlign = 'center'
+            context.fillStyle = '#463b34'
+            context.fillText(`${windowHealth}/${ENTRY_DURABILITY}`, left + windowWidth / 2, top - 1)
+          }
+          context.fillStyle = 'rgba(255,255,255,.65)'
+          context.fillRect(left + 5, top + 4, Math.max(2, windowWidth * 0.16), Math.max(2, windowHeight * 0.24))
+        })
       }
 
       context.fillStyle = inside ? room.floor[0] : '#a9c99f'
@@ -1014,11 +1085,32 @@ function App() {
         context.fillRect(metrics.originX + 8, metrics.originY + roomHeight - 6, roomWidth - 16, 4)
         context.fillStyle = 'rgba(255,255,255,.36)'
         context.fillRect(metrics.originX + 8, metrics.originY + roomHeight - 8, roomWidth - 16, 2)
+        const wallHealth = worldData.rooms?.[currentRoom]?.entryHealth?.walls || {}
+        const drawWallDamage = (side, x, y, direction) => {
+          const health = wallHealth[side] ?? ENTRY_DURABILITY
+          if (health === ENTRY_DURABILITY) return
+          context.strokeStyle = health === 0 ? '#3d3431' : '#655149'
+          context.lineWidth = health === 0 ? 2 : 1.4
+          context.beginPath()
+          context.moveTo(x, y)
+          context.lineTo(x + direction * 7, y + 6)
+          context.lineTo(x - direction * 3, y + 12)
+          context.lineTo(x + direction * 5, y + 19)
+          context.stroke()
+          context.font = 'bold 7px system-ui'
+          context.fillStyle = '#493a34'
+          context.textAlign = 'center'
+          context.fillText(`${health}/${ENTRY_DURABILITY}`, x, y - 3)
+        }
+        drawWallDamage('back', metrics.originX + roomWidth * 0.72, metrics.originY - backWallHeight * 0.65, 1)
+        drawWallDamage('left', metrics.originX + 4, metrics.originY + roomHeight * 0.56, 1)
+        drawWallDamage('right', metrics.originX + roomWidth - 4, metrics.originY + roomHeight * 0.46, -1)
+        drawWallDamage('front', metrics.originX + roomWidth * 0.3, metrics.originY + roomHeight - 3, 1)
       }
 
       const depthObjects = []
       if (inside) {
-        ROOM_FURNITURE[currentRoom].forEach((prop) => {
+        roomFurniture.forEach((prop) => {
           depthObjects.push({
             type: 'furniture',
             prop,
@@ -1076,6 +1168,7 @@ function App() {
         const point = gridToScreen(object.col, object.row, metrics)
         if (object.type === 'door') {
           const { door } = object
+          const doorHealth = worldData.rooms?.[currentRoom]?.entryHealth?.doors?.[door.id] ?? ENTRY_DURABILITY
           if (door.to === 'outside') {
             drawFloorTile(point.x, point.y, '#d7ad72', '#fff0cc')
             const doorWidth = metrics.tileWidth * 0.44
@@ -1086,6 +1179,15 @@ function App() {
             context.fillRect(point.x - doorWidth * 0.36, point.y - doorHeight * 0.88, doorWidth * 0.72, doorHeight * 0.58)
             context.fillStyle = '#75543e'
             context.fillRect(point.x + doorWidth * 0.15, point.y - doorHeight * 0.58, 2, 2)
+            if (doorHealth < ENTRY_DURABILITY) {
+              context.strokeStyle = doorHealth === 0 ? '#52343a' : '#8d4a43'
+              context.lineWidth = 2
+              context.beginPath()
+              context.moveTo(point.x - 4, point.y - doorHeight * 0.82)
+              context.lineTo(point.x + 3, point.y - doorHeight * 0.5)
+              context.lineTo(point.x - 2, point.y - doorHeight * 0.2)
+              context.stroke()
+            }
             context.fillStyle = '#654a38'
             context.font = 'bold 8px system-ui'
             context.textAlign = 'center'
@@ -1104,11 +1206,26 @@ function App() {
             context.fill()
             context.fillStyle = '#f1dfbd'
             context.fillRect(point.x - doorWidth * 0.35, point.y - doorHeight * 0.82, doorWidth * 0.7, doorHeight * 0.82)
+            if (doorHealth < ENTRY_DURABILITY) {
+              context.strokeStyle = doorHealth === 0 ? '#52343a' : '#8d4a43'
+              context.lineWidth = 2
+              context.beginPath()
+              context.moveTo(point.x - 4, point.y - doorHeight * 0.82)
+              context.lineTo(point.x + 3, point.y - doorHeight * 0.5)
+              context.lineTo(point.x - 2, point.y - doorHeight * 0.2)
+              context.stroke()
+            }
             context.fillStyle = '#68513e'
             context.font = 'bold 8px system-ui'
             context.textAlign = 'center'
             context.textBaseline = 'middle'
             context.fillText(door.title.toUpperCase(), point.x, point.y + metrics.tileHeight * 0.28)
+          }
+          if (doorHealth < ENTRY_DURABILITY) {
+            context.font = 'bold 7px system-ui'
+            context.fillStyle = '#493a34'
+            context.textAlign = 'center'
+            context.fillText(`${doorHealth}/${ENTRY_DURABILITY}`, point.x, point.y - metrics.tileHeight * 0.52)
           }
           return
         }
@@ -1407,12 +1524,47 @@ function App() {
             default:
               break
           }
+          const entryPoints = [
+            ...room.doors.map((door) => ({ col: door.col, row: door.row })),
+            ...(room.windows || []).map((window) => ({ col: window.col, row: 0 })),
+          ]
+          const isBarricadingEntry = ['couch', 'bookshelf'].includes(prop.kind)
+            && entryPoints.some((entry) => furnitureNearEntry(prop, entry.col, entry.row))
+          if (isBarricadingEntry) {
+            const durability = Number.isInteger(prop.durability) ? prop.durability : FURNITURE_DURABILITY
+            context.strokeStyle = durability > 0 ? 'rgba(248,192,74,.95)' : 'rgba(210,82,82,.9)'
+            context.lineWidth = 3
+            context.strokeRect(left - 2, top - 2, width + 4, height + 4)
+            context.fillStyle = '#303d49'
+            context.fillRect(left + width * 0.18, top - 9, width * 0.64, 5)
+            context.fillStyle = durability > 1 ? '#66c875' : durability === 1 ? '#f1b94c' : '#d85252'
+            context.fillRect(left + width * 0.2, top - 8, width * 0.6 * durability / FURNITURE_DURABILITY, 3)
+            context.font = 'bold 8px system-ui'
+            context.textAlign = 'center'
+            context.fillStyle = '#553d17'
+            context.fillText(`BARRICADE ${durability}/${FURNITURE_DURABILITY}`, left + width / 2, top - 13)
+          }
+          if (rearrangeMode && rearrangeSelection?.kind === 'furniture' && rearrangeSelection.id === prop.id) {
+            context.strokeStyle = '#3e74ef'
+            context.lineWidth = 3
+            context.setLineDash([5, 3])
+            context.strokeRect(left - 4, top - 4, width + 8, height + 8)
+            context.setLineDash([])
+          }
           return
         }
 
         if (object.type === 'item') {
           const type = itemType(object.item)
           const color = itemColor(object.item)
+          const itemKey = `${Math.floor(object.col)}:${Math.floor(object.row)}`
+          if (rearrangeMode && rearrangeSelection?.kind === 'item' && rearrangeSelection.key === itemKey) {
+            context.strokeStyle = '#3e74ef'
+            context.lineWidth = 3
+            context.setLineDash([5, 3])
+            context.strokeRect(point.x - metrics.tileWidth * 0.46, point.y - metrics.tileHeight * 0.46, metrics.tileWidth * 0.92, metrics.tileHeight * 0.92)
+            context.setLineDash([])
+          }
           if (type === 'Rug') {
             drawFloorTile(point.x, point.y, color, '#f4cbb4')
           } else if (type === 'Desk') {
@@ -1505,8 +1657,7 @@ function App() {
       if (animateDefense && inside) {
         engine.hazards.forEach((hazard) => {
           const point = gridToScreen(hazard.col, hazard.row, metrics)
-          context.fillStyle = '#d55350'
-          if (hazard.shadow) context.fillStyle = '#5a3e78'
+          context.fillStyle = hazard.breached ? '#d55350' : '#5a3e78'
           context.beginPath()
           context.arc(point.x, point.y, 12, 0, Math.PI * 2)
           context.fill()
@@ -1514,7 +1665,18 @@ function App() {
           context.font = 'bold 13px system-ui'
           context.textAlign = 'center'
           context.textBaseline = 'middle'
-          context.fillText('!', point.x, point.y)
+          context.fillText(hazard.breached ? '!' : '⚒', point.x, point.y)
+          if (!hazard.breached) {
+            const barWidth = Math.max(24, metrics.tileWidth * 0.62)
+            const barY = point.y - 24
+            context.fillStyle = 'rgba(32,42,52,.85)'
+            context.fillRect(point.x - barWidth / 2, barY, barWidth, 5)
+            context.fillStyle = hazard.breachLayer === 'wall' ? '#e57563' : '#f0bd5e'
+            context.fillRect(point.x - barWidth / 2, barY, barWidth * Math.min(1, hazard.breachProgress / 0.9), 5)
+            context.font = 'bold 7px system-ui'
+            context.fillStyle = '#263746'
+            context.fillText(`${hazard.breachLayer.toUpperCase()} ${Math.ceil(0.9 - hazard.breachProgress)}s`, point.x, barY - 5)
+          }
         })
       }
     }
@@ -1846,7 +2008,7 @@ function App() {
           const colIndex = Math.floor(col)
           const rowIndex = Math.floor(row)
           if (isRoomDoorTile(currentRoom, colIndex, rowIndex)) return false
-          if (isBuiltInFurnitureTile(currentRoom, colIndex, rowIndex)) return true
+          if (isBuiltInFurnitureTile(currentRoom, colIndex, rowIndex, roomFurniture)) return true
           const item = roomItems[`${Math.floor(col)}:${Math.floor(row)}`]
           return isBlockingItem(item)
         }
@@ -1905,16 +2067,143 @@ function App() {
       if (worldMap === 'inside' && selectedZone !== 'boss') {
         if (animateDefense && timestamp - engine.spawnTime > 1050) {
           engine.spawnTime = timestamp
-          const side = Math.floor(Math.random() * 4)
+          const sides = ['back', 'left', 'front', 'right']
+          const side = sides[Math.floor(Math.random() * sides.length)]
+          const doors = room.doors
+            .filter((door) => entrySide(door, 'door') === side)
+            .map((door) => ({ kind: 'door', id: door.id, col: door.col, row: door.row }))
+          const windows = (room.windows || [])
+            .filter((window) => window.wall === side)
+            .map((window) => ({ kind: 'window', id: window.id, col: window.col + window.width / 2 - 0.5, row: 0 }))
+          const entries = [...doors, ...windows]
+          const entry = entries.length ? entries[Math.floor(Math.random() * entries.length)] : {
+            kind: 'wall',
+            id: side,
+            col: side === 'left' ? 0 : side === 'right' ? roomGrid.columns - 1 : Math.floor(Math.random() * roomGrid.columns),
+            row: side === 'back' ? 0 : side === 'front' ? roomGrid.rows - 1 : Math.floor(Math.random() * roomGrid.rows),
+          }
+          const entryCol = entry.kind === 'window' ? entry.col + 0.5 : entry.col + 0.5
+          const entryRow = entry.kind === 'window' ? 0.5 : entry.row + 0.5
           engine.hazards.push({
-            col: side === 0 ? Math.random() * roomGrid.columns : side === 1 ? 0.1 : side === 2 ? Math.random() * roomGrid.columns : roomGrid.columns - 0.1,
-            row: side === 0 ? 0.1 : side === 1 ? Math.random() * roomGrid.rows : side === 2 ? roomGrid.rows - 0.1 : Math.random() * roomGrid.rows,
-            lastHitAt: 0,
+            col: entryCol,
+            row: entryRow,
+            entryKind: entry.kind,
+            entryId: entry.id,
+            entryCol,
+            entryRow,
+            side,
+            breached: false,
+            breachProgress: 0,
+            breachLayer: 'blocker',
+            breachTargetId: null,
+            lastDamageAt: 0,
             shadow: !defenseMode,
           })
         }
         engine.hazards = engine.hazards.filter((hazard) => {
-          if (animateDefense) {
+          if (animateDefense && !hazard.breached) {
+            const currentRoomData = worldDataRef.current.rooms[currentRoom]
+            const currentItems = currentRoomData.items || {}
+            const entryCol = Math.floor(hazard.entryCol)
+            const entryRow = Math.floor(hazard.entryRow)
+            const blockerEntries = Object.entries(currentItems).filter(([key, item]) => {
+              if (itemType(item) !== 'Barricade' || (item.durability ?? BARRICADE_DURABILITY) <= 0) return false
+              const [col, row] = key.split(':').map(Number)
+              return Math.hypot(col - entryCol, row - entryRow) <= 1.5
+            })
+            const entryFurniture = roomFurniture.find((prop) => (
+              ['couch', 'bookshelf'].includes(prop.kind)
+              && furnitureNearEntry(prop, entryCol, entryRow)
+              && (Number.isInteger(prop.durability) ? prop.durability : FURNITURE_DURABILITY) > 0
+            ))
+            let layer = 'blocker'
+            let targetId = null
+            let targetKey = null
+            if (blockerEntries.length) {
+              targetKey = blockerEntries[0][0]
+            } else if (entryFurniture) {
+              targetId = entryFurniture.id
+            } else if (hazard.entryKind !== 'wall') {
+              const entriesHealth = normalizeRoomEntryHealth(currentRoom, currentRoomData.entryHealth)
+              const health = entriesHealth[hazard.entryKind === 'door' ? 'doors' : 'windows'][hazard.entryId]
+              if (health > 0) {
+                layer = hazard.entryKind
+                targetId = hazard.entryId
+              } else {
+                layer = 'wall'
+                targetId = hazard.side
+              }
+            } else {
+              layer = 'wall'
+              targetId = hazard.side
+            }
+            if (hazard.breachLayer !== layer || hazard.breachTargetId !== (targetKey || targetId)) {
+              hazard.breachLayer = layer
+              hazard.breachTargetId = targetKey || targetId
+              hazard.breachProgress = 0
+            }
+            hazard.breachProgress += elapsed
+            if (hazard.breachProgress >= 0.9) {
+              hazard.breachProgress = 0
+              let rooms = worldDataRef.current.rooms
+              if (layer === 'blocker' && targetKey) {
+                const item = currentItems[targetKey]
+                const durability = Math.max(0, (item.durability ?? BARRICADE_DURABILITY) - 1)
+                rooms = {
+                  ...rooms,
+                  [currentRoom]: {
+                    ...currentRoomData,
+                    items: { ...currentItems, [targetKey]: { ...item, durability } },
+                  },
+                }
+                setWorldNotice(durability
+                  ? `A barricade is holding the breach (${durability} durability left).`
+                  : 'A placed barricade broke. The threat is working on the entry.')
+              } else if (layer === 'blocker' && targetId) {
+                const furniture = {
+                  ...currentRoomData.furniture,
+                  [targetId]: {
+                    col: entryFurniture.col,
+                    row: entryFurniture.row,
+                    durability: Math.max(0, (entryFurniture.durability ?? FURNITURE_DURABILITY) - 1),
+                  },
+                }
+                rooms = {
+                  ...rooms,
+                  [currentRoom]: { ...currentRoomData, furniture },
+                }
+                setWorldNotice(`Furniture is barricading the entry (${furniture[targetId].durability}/${FURNITURE_DURABILITY} durability).`)
+              } else {
+                const entryHealth = normalizeRoomEntryHealth(currentRoom, currentRoomData.entryHealth)
+                const group = layer === 'wall' ? 'walls' : layer === 'door' ? 'doors' : 'windows'
+                const health = Math.max(0, entryHealth[group][targetId] - 1)
+                entryHealth[group][targetId] = health
+                rooms = { ...rooms, [currentRoom]: { ...currentRoomData, entryHealth } }
+                setWorldNotice(layer === 'wall'
+                  ? `A room wall is cracking (${health}/${ENTRY_DURABILITY}).`
+                  : `The ${layer} is holding the threat (${health}/${ENTRY_DURABILITY}).`)
+                if (health === 0 && layer !== 'wall') {
+                  hazard.breachLayer = 'wall'
+                  hazard.breachTargetId = hazard.side
+                } else if (health === 0) {
+                  hazard.breached = true
+                }
+              }
+              if (layer === 'blocker' && targetKey) {
+                const durability = rooms[currentRoom].items[targetKey].durability
+                if (durability === 0) {
+                  hazard.breachLayer = hazard.entryKind === 'wall' ? 'wall' : hazard.entryKind
+                  hazard.breachTargetId = hazard.entryKind === 'wall' ? hazard.side : hazard.entryId
+                }
+              } else if (layer === 'blocker' && targetId && rooms[currentRoom].furniture[targetId].durability === 0) {
+                hazard.breachLayer = hazard.entryKind === 'wall' ? 'wall' : hazard.entryKind
+                hazard.breachTargetId = hazard.entryKind === 'wall' ? hazard.side : hazard.entryId
+              }
+              commitWorldData({ ...worldDataRef.current, rooms })
+            }
+            return true
+          }
+          if (animateDefense && hazard.breached) {
             const dx = roomGrid.columns / 2 - hazard.col
             const dy = roomGrid.rows / 2 - hazard.row
             const distance = Math.hypot(dx, dy)
@@ -1923,25 +2212,25 @@ function App() {
               return false
             }
             const step = Math.min(0.85 * elapsed, distance)
-            const proposedCol = hazard.col + dx / distance * step
-            const proposedRow = hazard.row + dy / distance * step
+            const proposedCol = Math.max(0.5, Math.min(roomGrid.columns - 0.5, hazard.col + dx / distance * step))
+            const proposedRow = Math.max(0.5, Math.min(roomGrid.rows - 0.5, hazard.row + dy / distance * step))
             const nextCol = Math.floor(proposedCol)
             const nextRow = Math.floor(proposedRow)
             const barrierKey = `${nextCol}:${nextRow}`
-            const barrier = roomItems[barrierKey]
+            const barrier = worldDataRef.current.rooms[currentRoom].items[barrierKey]
             const durability = Number.isInteger(barrier?.durability) ? barrier.durability : BARRICADE_DURABILITY
             if (itemType(barrier) === 'Barricade' && durability > 0) {
-              if (timestamp - hazard.lastHitAt >= 650) {
-                hazard.lastHitAt = timestamp
-                const rooms = { ...worldData.rooms }
+              if (timestamp - hazard.lastDamageAt >= 650) {
+                hazard.lastDamageAt = timestamp
+                const rooms = { ...worldDataRef.current.rooms }
                 rooms[currentRoom] = {
-                  ...rooms[currentRoom],
+                  ...worldDataRef.current.rooms[currentRoom],
                   items: {
-                    ...roomItems,
+                    ...worldDataRef.current.rooms[currentRoom].items,
                     [barrierKey]: { ...barrier, durability: durability - 1 },
                   },
                 }
-                commitWorldData({ ...worldData, rooms })
+                commitWorldData({ ...worldDataRef.current, rooms })
                 setWorldNotice(durability === 1
                   ? 'A barricade broke under the clutter. Rebuild it in Build mode.'
                   : `A barricade took a hit (${durability - 1}/${BARRICADE_DURABILITY} durability left).`)
@@ -1969,7 +2258,7 @@ function App() {
 
     draw(performance.now())
     return () => window.cancelAnimationFrame(frameId)
-  }, [view, worldMap, currentRoom, selectedZone, defenseMode, roomItems, worldData, isRunning, isLocked, commitWorldData, launchWorldZone, enterHouseRoom, finishBossFight])
+  }, [view, worldMap, currentRoom, selectedZone, defenseMode, roomItems, roomFurniture, rearrangeMode, rearrangeSelection, worldData, isRunning, isLocked, commitWorldData, launchWorldZone, enterHouseRoom, finishBossFight])
 
   useEffect(() => {
     if (view !== 'world') return undefined
@@ -2249,6 +2538,139 @@ function App() {
     const column = Math.floor(col)
     const rowIndex = Math.floor(row)
 
+    if (worldMap === 'inside' && rearrangeMode) {
+      const selected = rearrangeSelection
+      if (!selected) {
+        const prop = roomFurniture.find((entry) => (
+          column >= entry.col && column < entry.col + entry.columns
+          && rowIndex >= entry.row && rowIndex < entry.row + entry.rows
+        ))
+        const key = `${column}:${rowIndex}`
+        const item = roomItems[key]
+        if (prop) {
+          setRearrangeSelection({ kind: 'furniture', id: prop.id })
+          setWorldNotice(`Selected ${prop.kind}. Tap an open tile to move it.`)
+        } else if (item) {
+          setRearrangeSelection({ kind: 'item', key })
+          setWorldNotice(`Selected ${itemType(item)}. Tap an open tile to move it.`)
+        } else {
+          setWorldNotice('Select a piece of furniture or a room item to rearrange.')
+        }
+        return
+      }
+
+      const isReservedCell = (targetCol, targetRow) => (
+        HOUSE_ROOMS[currentRoom].doors.some((door) => door.col === targetCol && door.row === targetRow)
+        || HOUSE_ROOMS[currentRoom].spots.some((spot) => spot.col === targetCol && spot.row === targetRow)
+      )
+      const nextFurniture = roomFurniture.map((entry) => ({ ...entry }))
+      const nextItems = { ...roomItems }
+      if (selected.kind === 'furniture') {
+        const propIndex = nextFurniture.findIndex((entry) => entry.id === selected.id)
+        const prop = nextFurniture[propIndex]
+        if (!prop || (column === prop.col && rowIndex === prop.row)) {
+          setRearrangeSelection(null)
+          setWorldNotice('Rearrangement selection cleared.')
+          return
+        }
+        const moved = { ...prop, col: column, row: rowIndex }
+        const fits = column >= 0 && rowIndex >= 0
+          && column + prop.columns <= roomGrid.columns
+          && rowIndex + prop.rows <= roomGrid.rows
+          && !nextFurniture.some((other, index) => index !== propIndex
+            && column < other.col + other.columns && column + prop.columns > other.col
+            && rowIndex < other.row + other.rows && rowIndex + prop.rows > other.row)
+          && !Object.keys(nextItems).some((key) => {
+            const [itemCol, itemRow] = key.split(':').map(Number)
+            return itemCol >= column && itemCol < column + prop.columns
+              && itemRow >= rowIndex && itemRow < rowIndex + prop.rows
+          })
+          && !HOUSE_ROOMS[currentRoom].doors.some((door) => (
+            door.col >= column && door.col < column + prop.columns
+            && door.row >= rowIndex && door.row < rowIndex + prop.rows
+          ))
+          && !HOUSE_ROOMS[currentRoom].spots.some((spot) => (
+            spot.col >= column && spot.col < column + prop.columns
+            && spot.row >= rowIndex && spot.row < rowIndex + prop.rows
+          ))
+          && !(worldEngineRef.current.player.col >= column && worldEngineRef.current.player.col < column + prop.columns
+            && worldEngineRef.current.player.row >= rowIndex && worldEngineRef.current.player.row < rowIndex + prop.rows)
+        if (!fits) {
+          setWorldNotice('That furniture footprint is blocked. Choose open floor away from stations and doorways.')
+          return
+        }
+        nextFurniture[propIndex] = moved
+        const start = {
+          col: Math.floor(worldEngineRef.current.player.col),
+          row: Math.floor(worldEngineRef.current.player.row),
+        }
+        const blocked = (targetCol, targetRow) => {
+          if (isRoomDoorTile(currentRoom, targetCol, targetRow)) return false
+          if (nextFurniture.some((entry) => targetCol >= entry.col && targetCol < entry.col + entry.columns
+            && targetRow >= entry.row && targetRow < entry.row + entry.rows)) return true
+          return isBlockingItem(nextItems[`${targetCol}:${targetRow}`])
+        }
+        const allDoorsReachable = HOUSE_ROOMS[currentRoom].doors.every((door) => (
+          findWalkPath(start, { col: door.col, row: door.row }, blocked, roomGrid).length > 0
+          || (start.col === door.col && start.row === door.row)
+        ))
+        if (!allDoorsReachable) {
+          setWorldNotice('Keep a walkable path from your character to every doorway.')
+          return
+        }
+      } else {
+        const item = nextItems[selected.key]
+        const targetKey = `${column}:${rowIndex}`
+        const blocking = isBlockingItem(item)
+        const occupied = roomFurniture.some((entry) => column >= entry.col && column < entry.col + entry.columns
+          && rowIndex >= entry.row && rowIndex < entry.row + entry.rows)
+        if (targetKey !== selected.key && (
+          isReservedCell(column, rowIndex) || occupied || nextItems[targetKey]
+          || (blocking && Math.floor(worldEngineRef.current.player.col) === column
+            && Math.floor(worldEngineRef.current.player.row) === rowIndex)
+        )) {
+          setWorldNotice('Choose an open tile away from furniture, stations, and doorways.')
+          return
+        }
+        if (targetKey !== selected.key) {
+          delete nextItems[selected.key]
+          nextItems[targetKey] = item
+          if (blocking) {
+            const blocked = (targetCol, targetRow) => {
+              if (isRoomDoorTile(currentRoom, targetCol, targetRow)) return false
+              if (isBuiltInFurnitureTile(currentRoom, targetCol, targetRow, roomFurniture)) return true
+              return isBlockingItem(nextItems[`${targetCol}:${targetRow}`])
+            }
+            const start = { col: Math.floor(worldEngineRef.current.player.col), row: Math.floor(worldEngineRef.current.player.row) }
+            if (!HOUSE_ROOMS[currentRoom].doors.every((door) => (
+              findWalkPath(start, { col: door.col, row: door.row }, blocked, roomGrid).length > 0
+              || (start.col === door.col && start.row === door.row)
+            ))) {
+              setWorldNotice('Keep a walkable path from your character to every doorway.')
+              return
+            }
+          }
+        }
+      }
+      const rooms = {
+        ...worldData.rooms,
+        [currentRoom]: {
+          ...worldData.rooms[currentRoom],
+          furniture: Object.fromEntries(nextFurniture.map((entry) => [entry.id, {
+            col: entry.col,
+            row: entry.row,
+            ...(Number.isInteger(entry.durability) ? { durability: entry.durability } : {}),
+          }])),
+          items: nextItems,
+        },
+      }
+      commitWorldData({ ...worldData, rooms })
+      setRearrangeSelection(null)
+      worldEngineRef.current.path = []
+      setWorldNotice('Room arrangement saved.')
+      return
+    }
+
     if (worldMap === 'inside') {
       const companion = worldData.companion || makeDefaultCompanion()
       if (companion.isHiding && companion.hideRoom === currentRoom && companion.hideSpot) {
@@ -2307,7 +2729,7 @@ function App() {
       const key = `${column}:${rowIndex}`
       const reservedDoor = HOUSE_ROOMS[currentRoom].doors.some((door) => door.col === column && door.row === rowIndex)
       const reservedSpot = HOUSE_ROOMS[currentRoom].spots.some((spot) => spot.col === column && spot.row === rowIndex)
-      if (reservedDoor || reservedSpot || isBuiltInFurnitureTile(currentRoom, column, rowIndex)) {
+      if (reservedDoor || reservedSpot || isBuiltInFurnitureTile(currentRoom, column, rowIndex, roomFurniture)) {
         setWorldNotice('Keep doorways, stations, and built-in furniture clear. Place items on open floor tiles.')
         return
       }
@@ -2388,7 +2810,7 @@ function App() {
     const blocked = (targetCol, targetRow) => {
       if (worldMap !== 'inside') return false
       if (isRoomDoorTile(currentRoom, targetCol, targetRow)) return false
-      if (isBuiltInFurnitureTile(currentRoom, targetCol, targetRow)) return true
+      if (isBuiltInFurnitureTile(currentRoom, targetCol, targetRow, roomFurniture)) return true
       const item = roomItems[`${targetCol}:${targetRow}`]
       return isBlockingItem(item)
     }
@@ -2437,7 +2859,7 @@ function App() {
     const blocked = (col, row) => {
       if (worldMap !== 'inside') return false
       if (isRoomDoorTile(currentRoom, col, row)) return false
-      if (isBuiltInFurnitureTile(currentRoom, col, row)) return true
+      if (isBuiltInFurnitureTile(currentRoom, col, row, roomFurniture)) return true
       const item = roomItems[`${col}:${row}`]
       return isBlockingItem(item)
     }
@@ -2690,6 +3112,8 @@ function App() {
               onClick={() => {
                 const enabled = !buildMode
                 setBuildMode(enabled)
+                setRearrangeMode(false)
+                setRearrangeSelection(null)
                 setSelectedRoomItem(enabled ? 'Rug' : 'Walk')
                 setDefenseMode(false)
                 setActiveDrawer('')
@@ -2727,7 +3151,7 @@ function App() {
           </div>
         )}
 
-        {selectedZone === 'map' && !buildMode && (
+        {selectedZone === 'map' && !buildMode && !rearrangeMode && (
           <div className="world-dpad" role="group" aria-label="Walk direction controls">
             <button type="button" className="up" aria-label="Walk up" onClick={() => walkOneTile('up')}>↑</button>
             <button type="button" className="left" aria-label="Walk left" onClick={() => walkOneTile('left')}>←</button>
@@ -2736,24 +3160,27 @@ function App() {
           </div>
         )}
 
-        {buildMode && worldMap === 'inside' && selectedZone === 'map' && (
+        {(buildMode || rearrangeMode) && worldMap === 'inside' && selectedZone === 'map' && (
           <div className="world-build-dock">
             <div className="dock-title">
-              <span>Build in {HOUSE_ROOMS[currentRoom].name} · {points} pts</span>
-              <button type="button" className="hud-button" onClick={() => { setBuildMode(false); setSelectedRoomItem('Walk') }}>Close Build</button>
+              <span>{rearrangeMode ? 'Rearrange' : 'Build'} in {HOUSE_ROOMS[currentRoom].name} · {points} pts</span>
+              <button type="button" className="hud-button" onClick={() => { setBuildMode(false); setRearrangeMode(false); setRearrangeSelection(null); setSelectedRoomItem('Walk') }}>Close</button>
             </div>
             <div className="dock-items">
-              {['Walk', ...roomItemNames, 'Remove / Refund'].map((item) => (
+              <button type="button" className={rearrangeMode ? 'selected' : ''} onClick={() => { setRearrangeMode((enabled) => !enabled); setBuildMode(false); setRearrangeSelection(null); setSelectedRoomItem('Walk') }}>
+                {rearrangeMode ? '✓ Move / Rearrange' : '↔ Move / Rearrange'}
+              </button>
+              {!rearrangeMode && ['Walk', ...roomItemNames, 'Remove / Refund'].map((item) => (
                 <button key={item} type="button" className={selectedRoomItem === item ? 'selected' : ''} aria-pressed={selectedRoomItem === item} onClick={() => setSelectedRoomItem(item)}>
                   {item === 'Walk' ? '🚶 Move' : item === 'Remove / Refund' ? '↩ Remove' : `${item} · ${roomItemCosts[item]} pts`}
                 </button>
               ))}
-              <input type="color" value={selectedItemColor} aria-label="Choose placed item color" onChange={(event) => setSelectedItemColor(event.target.value)} />
+              {!rearrangeMode && <input type="color" value={selectedItemColor} aria-label="Choose placed item color" onChange={(event) => setSelectedItemColor(event.target.value)} />}
               <button type="button" className={`dock-defense${defenseMode ? ' selected' : ''}`} onClick={() => { const enabled = !defenseMode; setDefenseMode(enabled); if (enabled) setBuildMode(false); else spookPet('The survival wave ended and startled your companion. Search the rooms to comfort them.'); setWorldScore(0) }}>
                 {defenseMode ? 'Stop Defense' : '🛡 Test Defense'}
               </button>
             </div>
-            <p style={{ margin:'6px 0 0', color:'#627186', fontSize:'.72rem' }}>Barricades block hazards, take 3 hits, and repair for {BARRICADE_REPAIR_COST} pts.</p>
+            <p style={{ margin:'6px 0 0', color:'#627186', fontSize:'.72rem' }}>{rearrangeMode ? 'Tap furniture or a room item, then tap a valid open tile. Keep every doorway reachable.' : `Barricades block hazards, take 3 hits, and repair for ${BARRICADE_REPAIR_COST} pts.`}</p>
           </div>
         )}
 
@@ -3314,6 +3741,8 @@ function App() {
                     ? 'Defense test active: click or tap red hazards before they reach the center. Barricades physically stop hazards, take up to 3 hits, and can be repaired.'
                     : buildMode
                       ? 'Build mode: select an item, then tap an empty tile to place it. Choose Remove / Refund to pick items back up.'
+                      : rearrangeMode
+                        ? 'Move / Rearrange: select a furniture piece or room item, then tap an open tile. Doorways and stations stay clear.'
                       : 'Walk with arrows / WASD, tap a floor tile, or use the D-pad. Walk onto a doorway tile or tap a door to change rooms; approach a station to interact.'}
                 </p>
                 <div className="canvas-locked">
@@ -3355,11 +3784,29 @@ function App() {
                 <div className="world-controls">
                   <button
                     type="button"
+                    className={`quest-button${rearrangeMode ? ' active' : ''}`}
+                    aria-pressed={rearrangeMode}
+                    onClick={() => {
+                      const enabled = !rearrangeMode
+                      setRearrangeMode(enabled)
+                      setBuildMode(false)
+                      setRearrangeSelection(null)
+                      setSelectedRoomItem('Walk')
+                      setWorldInteraction(null)
+                      setWorldNotice(enabled ? 'Move / Rearrange is on. Select a piece, then tap an open tile.' : 'Move / Rearrange is off.')
+                    }}
+                  >
+                    {rearrangeMode ? 'Finish Rearranging' : '↔ Move / Rearrange'}
+                  </button>
+                  <button
+                    type="button"
                     className={`quest-button build-toggle${buildMode ? ' active' : ''}`}
                     aria-pressed={buildMode}
                     onClick={() => {
                       const enabled = !buildMode
                       setBuildMode(enabled)
+                      setRearrangeMode(false)
+                      setRearrangeSelection(null)
                       setSelectedRoomItem(enabled ? 'Rug' : 'Walk')
                       setWorldInteraction(null)
                     }}
@@ -3402,7 +3849,11 @@ function App() {
                     onClick={() => {
                       const enabled = !defenseMode
                       setDefenseMode(enabled)
-                      if (enabled) setBuildMode(false)
+                      if (enabled) {
+                        setBuildMode(false)
+                        setRearrangeMode(false)
+                        setRearrangeSelection(null)
+                      }
                       else spookPet('The survival wave ended and startled your companion. Search the rooms to comfort them.')
                       setWorldScore(0)
                       setWorldNotice('')
