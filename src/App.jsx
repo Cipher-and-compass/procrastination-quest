@@ -214,6 +214,7 @@ function App() {
   const [worldScore, setWorldScore] = useState(0)
   const [worldNotice, setWorldNotice] = useState('')
   const [worldInteraction, setWorldInteraction] = useState(null)
+  const [activeDrawer, setActiveDrawer] = useState('')
   const [storageError, setStorageError] = useState('')
   const [taskStorageError, setTaskStorageError] = useState('')
   const canvasRef = useRef(null)
@@ -729,7 +730,8 @@ function App() {
         context.font = '19px system-ui'
         context.textAlign = 'center'
         context.textBaseline = 'middle'
-        const icon = spot.id === 'pet' ? '🐾'
+        const icon = spot.id === 'quest-board' ? '📋'
+          : spot.id === 'pet' ? '🐾'
           : spot.id === 'closet' ? '🚪'
             : spot.id === 'build' ? '🛠️'
               : spot.id === 'self-care' ? '🫧'
@@ -942,6 +944,12 @@ function App() {
         if (spotId !== engine.activeSpot) {
           engine.activeSpot = spotId
           setWorldInteraction(nearbySpot)
+          if (spotId === 'quest-board') setActiveDrawer('quests')
+          if (spotId === 'pet' || spotId === 'closet') setActiveDrawer('pet-villain')
+          if (spotId === 'build') {
+            setBuildMode(true)
+            setSelectedRoomItem('Rug')
+          }
         }
       }
 
@@ -1062,6 +1070,20 @@ function App() {
       clearKeys()
     }
   }, [view, worldMap, selectedZone, isRunning, isLocked])
+
+  useEffect(() => {
+    if (view !== 'world') return undefined
+    const handleEscape = (event) => {
+      if (event.key !== 'Escape') return
+      if (activeDrawer) setActiveDrawer('')
+      else if (selectedZone !== 'map' && !isLocked) {
+        setSelectedZone('map')
+        commitWorldData({ ...worldData, map: 'outside', zone: 'map' })
+      }
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [view, activeDrawer, selectedZone, isLocked, commitWorldData, worldData])
 
   function handleAddTask(event) {
     event.preventDefault()
@@ -1254,6 +1276,20 @@ function App() {
     })
     if (hitSpot) {
       setWorldInteraction(hitSpot)
+      if (hitSpot.id === 'quest-board') setActiveDrawer('quests')
+      if (hitSpot.id === 'pet' || hitSpot.id === 'closet') setActiveDrawer('pet-villain')
+      if (hitSpot.id === 'build') {
+        setBuildMode(true)
+        setSelectedRoomItem('Rug')
+      }
+      if (hitSpot.id === 'car' || hitSpot.id === 'errand') {
+        launchWorldZone(hitSpot.id)
+        return
+      }
+      if (hitSpot.id === 'front-door' && worldMap === 'outside') {
+        launchWorldZone('home')
+        return
+      }
       const engine = worldEngineRef.current
       engine.activeSpot = Math.hypot(
         engine.player.col - (hitSpot.col + 0.5),
@@ -1405,18 +1441,14 @@ function App() {
 
   function handleWorldInteraction() {
     if (!worldInteraction) return
-    if (worldInteraction.id === 'build') {
+    if (worldInteraction.id === 'quest-board') {
+      setActiveDrawer('quests')
+    } else if (worldInteraction.id === 'build') {
       setBuildMode(true)
       setSelectedRoomItem('Rug')
       setWorldNotice('Build mode is on. Choose an item, then tap an empty room tile to place it.')
     } else if (worldInteraction.id === 'pet') {
-      if (worldData.morale >= 100) {
-        setWorldNotice('Your companion is already fully cheered up. They’re happy you stopped by!')
-      } else {
-        const morale = Math.min(100, worldData.morale + 10)
-        commitWorldData({ ...worldData, morale })
-        setWorldNotice(`Your companion is cheered up! Morale +10 (${morale}/100).`)
-      }
+      setActiveDrawer('pet-villain')
     } else if (worldInteraction.id === 'closet') {
       const barricades = HOUSE_ROOM_IDS.reduce((count, roomId) => (
         count + Object.values(worldData.rooms?.[roomId]?.items || {})
@@ -1477,6 +1509,334 @@ function App() {
       </p>
     </>
   )
+
+  if (view === 'world') {
+    const areaName = worldMap === 'inside'
+      ? HOUSE_ROOMS[currentRoom]?.name || 'Living Room'
+      : selectedZone === 'map' ? 'Outside · Yard & Street' : selectedZone === 'car' ? 'Driving Minigame' : 'Errand Stop'
+    const barricadeCount = HOUSE_ROOM_IDS.reduce((count, roomId) => (
+      count + Object.values(worldData.rooms?.[roomId]?.items || {})
+        .filter((item) => itemType(item) === 'Barricade' && (item?.durability ?? BARRICADE_DURABILITY) > 0).length
+    ), 0)
+    const villainThreat = isLocked || barricadeCount >= 3 ? 'Low' : isRunning || barricadeCount > 0 ? 'Medium' : 'High'
+
+    return (
+      <main className="world-shell">
+        <style>{`
+          :root, body, #root { width:100%; min-width:320px; min-height:100%; height:100%; margin:0; }
+          body { overflow:hidden; background:#15202b; }
+          .world-shell, .world-shell * { box-sizing:border-box; }
+          .world-shell { --ink:#1d2b3a; --muted:#627186; --blue:#4268d5; position:relative; width:100%; height:100svh; min-height:500px; overflow:hidden; padding:0; color:var(--ink); font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#17232d; }
+          .world-stage { position:absolute; inset:0; background:#c9e2c1; }
+          .world-stage > canvas { display:block; width:100%; height:100%; border:0; border-radius:0; margin:0; cursor:crosshair; touch-action:none; }
+          .world-hud { position:absolute; z-index:12; top:max(10px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); width:min(1100px,calc(100% - 24px)); display:flex; align-items:center; gap:9px; padding:9px 11px; border:1px solid rgba(255,255,255,.62); border-radius:16px; background:rgba(255,255,255,.91); box-shadow:0 10px 35px rgba(17,31,43,.18); backdrop-filter:blur(14px); }
+          .hud-location { min-width:0; flex:1; }
+          .hud-location strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.98rem; }
+          .hud-location small { display:block; color:var(--muted); font-size:.72rem; }
+          .hud-points,.hud-timer { flex:0 0 auto; padding:7px 10px; border-radius:999px; background:#fff6e3; color:#78551f; font-size:.78rem; font-weight:800; white-space:nowrap; }
+          .hud-timer { background:#edf2ff; color:#29488e; font-variant-numeric:tabular-nums; }
+          .hud-button { min-height:40px; border:1px solid #dce4ef; border-radius:11px; padding:7px 10px; color:#33465a; background:#fff; font:inherit; font-size:.8rem; font-weight:800; white-space:nowrap; cursor:pointer; }
+          .hud-button:hover,.hud-button.active { border-color:#879bdd; background:#f0f3ff; color:#29488e; }
+          .world-room-tabs { position:absolute; z-index:5; top:82px; left:50%; transform:translateX(-50%); display:flex; gap:5px; max-width:calc(100% - 24px); padding:5px; border-radius:13px; background:rgba(255,255,255,.82); box-shadow:0 5px 20px rgba(17,31,43,.13); }
+          .world-room-tabs button { border:0; border-radius:9px; padding:7px 11px; color:#53647b; background:transparent; font:inherit; font-size:.78rem; font-weight:750; white-space:nowrap; cursor:pointer; }
+          .world-room-tabs button.selected { color:#29488e; background:#fff; box-shadow:0 1px 5px rgba(34,55,87,.16); }
+          .world-map-switch { position:absolute; z-index:5; top:84px; right:14px; display:flex; gap:4px; padding:4px; border-radius:12px; background:rgba(255,255,255,.85); }
+          .world-map-switch button { border:0; border-radius:8px; padding:6px 9px; color:#53647b; background:transparent; font:inherit; font-size:.76rem; font-weight:800; cursor:pointer; }
+          .world-map-switch button.selected { color:#29488e; background:#fff; }
+          .world-dpad { position:absolute; z-index:6; bottom:max(18px,env(safe-area-inset-bottom)); left:18px; display:grid; grid-template-columns:repeat(3,44px); grid-template-rows:repeat(2,42px); gap:5px; }
+          .world-dpad button { border:1px solid rgba(255,255,255,.85); border-radius:12px; color:#30435a; background:rgba(255,255,255,.85); font-size:1.2rem; font-weight:900; box-shadow:0 4px 16px rgba(17,31,43,.16); cursor:pointer; touch-action:manipulation; }
+          .world-dpad .up { grid-column:2; }.world-dpad .left { grid-column:1;grid-row:2; }.world-dpad .down { grid-column:2;grid-row:2; }.world-dpad .right { grid-column:3;grid-row:2; }
+          .world-build-dock { position:absolute; z-index:8; bottom:max(18px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); width:min(760px,calc(100% - 140px)); padding:12px 14px; border:1px solid rgba(255,255,255,.7); border-radius:17px; background:rgba(255,255,255,.94); box-shadow:0 12px 36px rgba(17,31,43,.2); backdrop-filter:blur(12px); }
+          .dock-title { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; font-size:.82rem; font-weight:850; }
+          .dock-items { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+          .dock-items button { min-height:35px; border:1px solid #d9e1eb; border-radius:9px; padding:6px 9px; color:#43536a; background:#fff; font:inherit; font-size:.75rem; font-weight:750; cursor:pointer; }
+          .dock-items button.selected { border-color:#7d93dc; color:#3452aa; background:#eff3ff; }
+          .dock-items input[type=color] { width:42px; height:35px; padding:2px; border:1px solid #d9e1eb; border-radius:8px; background:#fff; }
+          .dock-defense { margin-left:auto; background:#fff4f1!important; color:#a74a3b!important; }
+          .world-message { position:absolute; z-index:7; left:50%; bottom:22px; transform:translateX(-50%); max-width:min(500px,calc(100% - 130px)); padding:9px 13px; border-radius:12px; background:rgba(255,255,255,.91); color:#315d4c; font-size:.8rem; text-align:center; box-shadow:0 5px 20px rgba(17,31,43,.13); pointer-events:none; }
+          .world-overlay { position:fixed; z-index:20; inset:0; display:grid; place-items:center; padding:18px; background:rgba(13,23,34,.48); backdrop-filter:blur(5px); }
+          .world-panel { position:relative; width:min(480px,100%); max-height:min(86svh,820px); overflow:auto; padding:25px; border:1px solid rgba(255,255,255,.8); border-radius:22px; background:#fff; box-shadow:0 22px 80px rgba(0,0,0,.28); }
+          .world-panel.drawer { width:min(460px,100%); height:min(86svh,820px); justify-self:end; margin-right:max(0px,calc((100vw - 1200px)/2)); border-radius:22px; }
+          .world-panel h2 { margin:0 38px 6px 0; color:#1d2b3a; font-size:1.35rem; }
+          .world-panel p { margin:0 0 14px; color:#627186; font-size:.88rem; }
+          .panel-close { position:absolute; top:15px; right:15px; display:grid; place-items:center; width:38px; height:38px; border:1px solid #dce4ef; border-radius:11px; color:#40536a; background:#f8faff; font-size:1.25rem; cursor:pointer; }
+          .panel-section { padding:13px 0; border-top:1px solid #edf0f5; }
+          .panel-section:first-of-type { margin-top:12px; }
+          .panel-section strong { display:block; margin-bottom:5px; color:#34475d; }
+          .world-shell .quest-app input,.world-shell .quest-app select { width:100%; min-height:42px; border:1px solid #d5deea; border-radius:10px; padding:8px 11px; background:#fff; color:#223246; font:inherit; }
+          .world-shell .field-label { display:block; margin:11px 0 5px; color:#435269; font-size:.8rem; font-weight:750; }
+          .world-shell .quest-button { display:inline-flex; min-height:42px; justify-content:center; align-items:center; border:0; border-radius:10px; padding:9px 14px; color:#fff; background:#4268d5; font:inherit; font-weight:800; cursor:pointer; }
+          .world-shell .quest-button:disabled { opacity:.5; cursor:not-allowed; }
+          .world-shell .unlock-button { background:#18866b; }
+          .world-shell .add-row { display:grid; grid-template-columns:minmax(0,1fr) 120px; gap:7px; }
+          .world-shell .task-list { list-style:none; display:grid; gap:7px; margin:12px 0 0; padding:0; }
+          .world-shell .task-choice { width:100%; display:flex; gap:9px; align-items:center; padding:9px; border:1px solid #e5eaf1; border-radius:11px; color:#28394e; background:#fbfcfe; text-align:left; font:inherit; cursor:pointer; }
+          .world-shell .task-choice.active { border-color:#8098e3; background:#f1f4ff; }
+          .world-shell .task-name { display:block; font-weight:750; }.world-shell .task-kind { display:block; color:#627186; font-size:.75rem; text-transform:capitalize; }
+          .world-shell .timer-row { display:flex; justify-content:space-between; margin:10px 0; color:#34475d; font-weight:800; }
+          .world-shell .control-row { display:grid; grid-template-columns:1fr auto; align-items:end; gap:9px; }
+          .world-shell .difficulty-note { margin:10px 0 0; padding:10px; border-radius:10px; background:#f5f7fb; color:#506077; font-size:.77rem; }
+          .world-lock h2 { font-size:1.6rem; }
+          .world-lock .unlock-button { width:100%; margin:7px 0 14px; }
+          .world-hype { padding:14px; border-radius:14px; background:linear-gradient(120deg,#fff,#fff8e9); }
+          .world-hype blockquote { margin:7px 0 12px; color:#675532; }
+          .world-modal-canvas { display:block; width:100%; height:min(48svh,430px); min-height:220px; margin:12px 0; border:1px solid #dce5ee; border-radius:13px; touch-action:none; }
+          .world-shell .canvas-locked { position:relative; }
+          .world-shell .canvas-overlay { position:absolute; inset:12px 0; display:grid; place-content:center; padding:18px; border-radius:13px; color:#fff; background:rgba(26,39,57,.82); text-align:center; }
+          .world-notice { margin:10px 0 0!important; color:#315d4c!important; font-size:.8rem!important; }
+          .storage-warning { margin:8px 0!important; color:#8a4c24!important; font-size:.78rem!important; }
+          @media(max-width:720px) {
+            .world-shell { min-height:460px; }
+            .world-hud { gap:5px; width:calc(100% - 14px); padding:7px; border-radius:13px; overflow-x:auto; scrollbar-width:none; }
+            .world-hud::-webkit-scrollbar { display:none; }
+            .hud-location { flex-basis:100px; }.hud-location small { display:none; }
+            .hud-points,.hud-timer { padding:6px 7px; font-size:.69rem; }
+            .hud-button { min-height:37px; padding:6px 7px; font-size:.72rem; }
+            .world-room-tabs { top:70px; left:8px; transform:none; overflow:auto; max-width:calc(100% - 16px); }
+            .world-room-tabs button { padding:7px 8px; font-size:.71rem; }
+            .world-map-switch { top:119px; right:8px; }
+            .world-build-dock { left:auto; right:10px; bottom:12px; transform:none; width:calc(100% - 155px); min-width:145px; padding:10px; }
+            .dock-items button { font-size:.7rem; }
+            .dock-defense { margin-left:0; }
+            .world-panel { padding:21px 17px; border-radius:18px; }
+            .world-panel.drawer { width:100%; height:min(84svh,820px); align-self:end; justify-self:center; margin:0; border-radius:20px 20px 0 0; }
+            .world-shell .add-row { grid-template-columns:1fr; }
+            .world-shell .control-row { grid-template-columns:1fr; }
+            .world-message { bottom:13px; }
+          }
+          @media(max-width:430px) {
+            .hud-location { display:none; }
+            .hud-points { margin-right:auto; }
+            .world-hud { justify-content:space-between; }
+            .world-dpad { left:10px; bottom:10px; transform:scale(.88); transform-origin:bottom left; }
+            .world-message { max-width:calc(100% - 110px); left:auto; right:10px; transform:none; }
+          }
+        `}</style>
+
+        <div className="world-stage">
+          {selectedZone === 'map' && (
+            <canvas
+              ref={worldCanvasRef}
+              tabIndex={0}
+              onPointerMove={handleWorldPointerMove}
+              onPointerDown={handleWorldPointerDown}
+              aria-label={`${areaName}. Use WASD, arrows, D-pad, or tap a floor tile to move.`}
+              role="img"
+            >
+              Your browser does not support HTML5 Canvas.
+            </canvas>
+          )}
+        </div>
+
+        <header className="world-hud">
+          <div className="hud-location">
+            <strong>{areaName}</strong>
+            <small>{activeTask ? `Quest: ${activeTask.title}` : 'Explore at your own pace'}</small>
+          </div>
+          <span className="hud-points">✨ {points} pts</span>
+          {isRunning && <span className="hud-timer">⏱ {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}</span>}
+          <button type="button" className={`hud-button${activeDrawer === 'quests' ? ' active' : ''}`} onClick={() => setActiveDrawer('quests')}>📋 Quests</button>
+          {worldMap === 'inside' && (
+            <button
+              type="button"
+              className={`hud-button${buildMode ? ' active' : ''}`}
+              onClick={() => {
+                const enabled = !buildMode
+                setBuildMode(enabled)
+                setSelectedRoomItem(enabled ? 'Rug' : 'Walk')
+                setDefenseMode(false)
+                setActiveDrawer('')
+              }}
+            >
+              🧱 Build
+            </button>
+          )}
+          <button type="button" className="hud-button" onClick={() => setActiveDrawer('pet-villain')}>🐾 Pet &amp; Villain</button>
+          <button type="button" className="hud-button" onClick={() => setActiveDrawer('hype')}>✨ Hype</button>
+          <button type="button" className="hud-button" onClick={() => setView('minigame')}>🎮 Minigame</button>
+        </header>
+
+        {worldMap === 'inside' && selectedZone === 'map' && (
+          <div className="world-room-tabs" role="tablist" aria-label="House rooms">
+            {HOUSE_ROOM_IDS.map((roomId) => (
+              <button
+                key={roomId}
+                type="button"
+                role="tab"
+                aria-selected={currentRoom === roomId}
+                className={currentRoom === roomId ? 'selected' : ''}
+                onClick={() => handleRoomTab(roomId)}
+              >
+                {HOUSE_ROOMS[roomId].name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {selectedZone === 'map' && (
+          <div className="world-map-switch" role="group" aria-label="World area">
+            <button type="button" className={worldMap === 'inside' ? 'selected' : ''} onClick={() => handleWorldMapChange('inside')}>🏠 Inside</button>
+            <button type="button" className={worldMap === 'outside' ? 'selected' : ''} onClick={() => handleWorldMapChange('outside')}>🌳 Outside</button>
+          </div>
+        )}
+
+        {selectedZone === 'map' && !buildMode && (
+          <div className="world-dpad" role="group" aria-label="Walk direction controls">
+            <button type="button" className="up" aria-label="Walk up" onClick={() => walkOneTile('up')}>↑</button>
+            <button type="button" className="left" aria-label="Walk left" onClick={() => walkOneTile('left')}>←</button>
+            <button type="button" className="down" aria-label="Walk down" onClick={() => walkOneTile('down')}>↓</button>
+            <button type="button" className="right" aria-label="Walk right" onClick={() => walkOneTile('right')}>→</button>
+          </div>
+        )}
+
+        {buildMode && worldMap === 'inside' && selectedZone === 'map' && (
+          <div className="world-build-dock">
+            <div className="dock-title">
+              <span>Build in {HOUSE_ROOMS[currentRoom].name} · {points} pts</span>
+              <button type="button" className="hud-button" onClick={() => { setBuildMode(false); setSelectedRoomItem('Walk') }}>Close Build</button>
+            </div>
+            <div className="dock-items">
+              {['Walk', ...roomItemNames, 'Remove / Refund'].map((item) => (
+                <button key={item} type="button" className={selectedRoomItem === item ? 'selected' : ''} aria-pressed={selectedRoomItem === item} onClick={() => setSelectedRoomItem(item)}>
+                  {item === 'Walk' ? '🚶 Move' : item === 'Remove / Refund' ? '↩ Remove' : `${item} · ${roomItemCosts[item]} pts`}
+                </button>
+              ))}
+              <input type="color" value={selectedItemColor} aria-label="Choose placed item color" onChange={(event) => setSelectedItemColor(event.target.value)} />
+              <button type="button" className={`dock-defense${defenseMode ? ' selected' : ''}`} onClick={() => { const enabled = !defenseMode; setDefenseMode(enabled); if (enabled) setBuildMode(false); setWorldScore(0) }}>
+                {defenseMode ? 'Stop Defense' : '🛡 Test Defense'}
+              </button>
+            </div>
+            <p style={{ margin:'6px 0 0', color:'#627186', fontSize:'.72rem' }}>Barricades block hazards, take 3 hits, and repair for {BARRICADE_REPAIR_COST} pts.</p>
+          </div>
+        )}
+
+        {worldNotice && !buildMode && selectedZone === 'map' && <p className="world-message" role="status">{worldNotice}</p>}
+
+        {activeDrawer && (
+          <div className="world-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveDrawer('') }}>
+            <section className={`world-panel drawer${activeDrawer === 'hype' ? ' hype-panel' : ''}`} role="dialog" aria-modal="true" aria-labelledby="world-panel-heading">
+              <button type="button" className="panel-close" aria-label="Close" onClick={() => setActiveDrawer('')}>×</button>
+              {activeDrawer === 'quests' ? (
+                <>
+                  <h2 id="world-panel-heading">Quests &amp; Timer</h2>
+                  <p>Choose an inside or outside task and take one focused chunk.</p>
+                  <div className="panel-section">
+                    <form onSubmit={handleAddTask}>
+                      <label className="field-label" htmlFor="drawer-task-title">Add a task</label>
+                      <div className="add-row">
+                        <input id="drawer-task-title" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="e.g. Clear the kitchen counter" maxLength={100} />
+                        <select aria-label="Task category" value={taskCategory} onChange={(event) => setTaskCategory(event.target.value)}><option value="inside">Inside</option><option value="outside">Outside</option></select>
+                      </div>
+                      <button className="quest-button" type="submit" style={{ width:'100%', marginTop:8 }}>Add task</button>
+                    </form>
+                    <p className="field-label">Select your active task</p>
+                    <ul className="task-list">
+                      {tasks.map((task) => (
+                        <li key={task.id}>
+                          <button type="button" className={`task-choice${activeTaskId === task.id ? ' active' : ''}`} onClick={() => setActiveTaskId(task.id)} aria-pressed={activeTaskId === task.id} disabled={isRunning}>
+                            <span aria-hidden="true">{task.category === 'outside' ? '🛍️' : '🏠'}</span>
+                            <span><span className="task-name">{task.title}</span><span className="task-kind">{task.category} task</span></span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {taskStorageError && <p className="storage-warning" role="status">{taskStorageError}</p>}
+                  </div>
+                  <div className="panel-section">
+                    {timerControls}
+                    <button type="button" className="quest-button" style={{ marginTop:10, background:'#d78a29' }} onClick={handleHypeClick}>✨ Hype me up</button>
+                    <p className="world-notice" aria-live="polite">“{quotes[quoteIndex]}”</p>
+                  </div>
+                </>
+              ) : activeDrawer === 'pet-villain' ? (
+                <>
+                  <h2 id="world-panel-heading">Pet &amp; Closet Villain</h2>
+                  <p>Your companion and the closet situation, all in one place.</p>
+                  <div className="panel-section">
+                    <strong>🐾 Pet Corner</strong>
+                    <p>Morale: {worldData.morale ?? 50}/100. A quick visit can lift your companion’s spirits.</p>
+                    <button type="button" className="quest-button" onClick={() => {
+                      if ((worldData.morale ?? 50) >= 100) {
+                        setWorldNotice('Your companion is already fully cheered up. They’re happy you stopped by!')
+                      } else {
+                        const morale = Math.min(100, (worldData.morale ?? 50) + 10)
+                        commitWorldData({ ...worldData, morale })
+                        setWorldNotice(`Your companion is cheered up! Morale +10 (${morale}/100).`)
+                      }
+                    }}>Cheer up pet</button>
+                  </div>
+                  <div className="panel-section">
+                    <strong>🚪 Closet Villain</strong>
+                    <p>Current threat: <b>{villainThreat}</b>. {barricadeCount} active barricade{barricadeCount === 1 ? '' : 's'} across your house.</p>
+                    <button type="button" className="quest-button" onClick={() => setWorldNotice(`Closet Villain threat: ${villainThreat}. ${barricadeCount} barricades guarding the house.`)}>Inspect status</button>
+                  </div>
+                  <div className="panel-section">
+                    <strong>✨ Hype Lounge</strong>
+                    <p aria-live="polite">“{quotes[quoteIndex]}”</p>
+                    <button type="button" className="quest-button" style={{ background:'#d78a29' }} onClick={handleHypeClick}>Hype me up</button>
+                    {loungeMessage && <p className="world-notice" role="status">{loungeMessage}</p>}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h2 id="world-panel-heading">Hype Lounge</h2>
+                  <p>Take a breath, then choose your next small step.</p>
+                  <div className="world-hype">
+                    <blockquote aria-live="polite">“{quotes[quoteIndex]}”</blockquote>
+                    <button type="button" className="quest-button" style={{ background:'#d78a29' }} onClick={handleHypeClick}>Another quote + cheerful beep</button>
+                    {loungeMessage && <p className="world-notice" role="status">{loungeMessage}</p>}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        )}
+
+        {selectedZone !== 'map' && (
+          <div className="world-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) returnToWorldMap() }}>
+            <section className="world-panel" role="dialog" aria-modal="true" aria-labelledby="zone-panel-heading">
+              <button type="button" className="panel-close" aria-label="Back to world map" onClick={returnToWorldMap}>×</button>
+              <h2 id="zone-panel-heading">{selectedZone === 'car' ? '🚗 Driving Minigame' : '🛒 Cart Dash'}</h2>
+              <p>{selectedZone === 'car' ? 'Steer with ← / → keys, mouse, or touch. Collect fuel and errand tokens; avoid hazards.' : 'Steer with mouse or touch and collect five groceries.'}</p>
+              <div className="canvas-locked">
+                <canvas
+                  ref={worldCanvasRef}
+                  className="world-modal-canvas"
+                  tabIndex={0}
+                  onPointerMove={handleWorldPointerMove}
+                  onPointerDown={handleWorldPointerMove}
+                  aria-label={selectedZone === 'car' ? 'Driving game canvas' : 'Cart Dash game canvas'}
+                  role="img"
+                >Your browser does not support HTML5 Canvas.</canvas>
+                {isLocked && <div className="canvas-overlay"><strong>Chunk complete!</strong><span>Gameplay paused.</span></div>}
+              </div>
+              <p className="world-notice">{selectedZone === 'car' ? `Road tokens collected: ${worldScore}` : `Errand items: ${worldScore} / 5`}</p>
+              {timerControls}
+              {worldNotice && <p className="world-notice" role="status">{worldNotice}</p>}
+            </section>
+          </div>
+        )}
+
+        {isLocked && (
+          <div className="world-overlay" style={{ zIndex:40 }}>
+            <section className="world-panel world-lock" role="dialog" aria-modal="true" aria-labelledby="lock-heading">
+              <h2 id="lock-heading">Chunk complete!</h2>
+              <p>Your play session is paused. When you’ve done your chunk, unlock the world for +25 World Points.</p>
+              <button type="button" className="quest-button unlock-button" onClick={handleUnlock}>I Did My Chunk! (Unlock) · +25 pts</button>
+              <div className="world-hype">
+                <strong>✨ Hype Lounge</strong>
+                <blockquote aria-live="polite">“{quotes[quoteIndex]}”</blockquote>
+                <button type="button" className="quest-button" style={{ background:'#d78a29' }} onClick={handleHypeClick}>Hype me up</button>
+                {loungeMessage && <p className="world-notice" role="status">{loungeMessage}</p>}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {(storageError || worldData.error) && <p className="world-message storage-warning" role="status">{storageError || worldData.error}</p>}
+      </main>
+    )
+  }
 
   return (
     <main className="quest-app">

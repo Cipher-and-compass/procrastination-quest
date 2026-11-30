@@ -12,6 +12,7 @@ export const HOUSE_ROOMS = {
     wall: '#8d6849',
     wallLight: '#c69a6d',
     spots: [
+      { id: 'quest-board', col: 2, row: 0, title: 'Desk / Quest Board', action: 'Open your quests and choose a focused work chunk.' },
       { id: 'pet', col: 0, row: 1, title: 'Pet Corner', action: 'Cheer up your companion for a morale boost.' },
       { id: 'build', col: 3, row: 3, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
     ],
@@ -79,7 +80,11 @@ export function roomMetrics(width, height) {
   const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
   const horizontalSpace = Math.max(1, safeWidth - 32)
   const tileWidth = Math.max(1, Math.min(92, horizontalSpace / ROOM_GRID.columns))
-  const tileHeight = Math.max(24, Math.min(54, (safeHeight - 80) / ROOM_GRID.rows))
+  const tileHeight = Math.max(24, Math.min(
+    96,
+    (safeHeight - 100) / ROOM_GRID.rows,
+    tileWidth * 1.05,
+  ))
   return {
     tileWidth,
     tileHeight,
