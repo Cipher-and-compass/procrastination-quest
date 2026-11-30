@@ -1,4 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  findWalkPath,
+  gridToScreen,
+  INSIDE_SPOTS as insideSpots,
+  isometricMetrics,
+  OUTSIDE_SPOTS as outsideSpots,
+  ROOM_GRID as roomGrid,
+  ROOM_ITEM_COSTS as roomItemCosts,
+  ROOM_ITEM_NAMES as roomItemNames,
+} from './isoWorld.js'
 
 const difficultySeconds = {
   Easy: 20,
@@ -19,79 +29,13 @@ const initialTasks = [
 ]
 
 const worldSaveKey = 'procrastination-quest-world'
-const roomGrid = { columns: 5, rows: 4 }
-const roomItemNames = ['Rug', 'Desk', 'Plant', 'Barricade']
-const roomItemCosts = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
+const tasksSaveKey = 'procrastination-quest-tasks'
 const worldPointsPerUnlock = 25
-const insideSpots = [
-  { id: 'pet', col: 0, row: 1, title: 'Pet Spot', action: 'Give your pet a little attention.' },
-  { id: 'closet', col: 4, row: 0, title: 'Closet Door', action: 'Face the Closet Villain and clear one tiny task.' },
-  { id: 'build', col: 2, row: 3, title: 'Barricade / Build', action: 'Choose a build tool, then tap a floor tile to place it.' },
-]
-const outsideSpots = [
-  { id: 'car', col: 0, row: 2, title: 'Car', action: 'Start the top-down driving minigame.' },
-  { id: 'errand', col: 2, row: 2, title: 'Errand Stop', action: 'Start a quick five-item pickup challenge.' },
-  { id: 'front-door', col: 4, row: 2, title: 'Front Door', action: 'Return to your inside house.' },
-]
-
-function isometricMetrics(width, height) {
-  const tileWidth = Math.min(92, ((width - 32) * 2) / (roomGrid.columns + roomGrid.rows))
-  const tileHeight = tileWidth * 0.52
-  return {
-    tileWidth,
-    tileHeight,
-    originX: width / 2,
-    originY: height * 0.29,
-  }
-}
-
-function gridToScreen(col, row, metrics) {
-  return {
-    x: metrics.originX + (col - row) * metrics.tileWidth / 2,
-    y: metrics.originY + (col + row) * metrics.tileHeight / 2,
-  }
-}
-
-function findWalkPath(start, goal, blocked) {
-  const startKey = `${start.col}:${start.row}`
-  const goalKey = `${goal.col}:${goal.row}`
-  const queue = [{ ...start }]
-  const cameFrom = new Map([[startKey, null]])
-  const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]]
-
-  for (let index = 0; index < queue.length; index += 1) {
-    const current = queue[index]
-    const key = `${current.col}:${current.row}`
-    if (key === goalKey) break
-    directions.forEach(([dc, dr]) => {
-      const next = { col: current.col + dc, row: current.row + dr }
-      const nextKey = `${next.col}:${next.row}`
-      if (
-        next.col < 0 || next.col >= roomGrid.columns
-        || next.row < 0 || next.row >= roomGrid.rows
-        || blocked(next.col, next.row)
-        || cameFrom.has(nextKey)
-      ) return
-      cameFrom.set(nextKey, key)
-      queue.push(next)
-    })
-  }
-
-  if (!cameFrom.has(goalKey)) return []
-  const path = []
-  let key = goalKey
-  while (key !== startKey) {
-    const [col, row] = key.split(':').map(Number)
-    path.unshift({ col: col + 0.5, row: row + 0.5 })
-    key = cameFrom.get(key)
-  }
-  return path
-}
 
 function readWorldSave() {
   try {
     const saved = window.localStorage.getItem(worldSaveKey)
-    if (!saved) return { points: 0, items: {}, map: 'inside', zone: 'map', error: '' }
+    if (!saved) return { points: 0, items: {}, map: 'inside', zone: 'map', morale: 50, error: '' }
 
     const parsed = JSON.parse(saved)
     if (!Number.isInteger(parsed.points) || parsed.points < 0 || !parsed.items || typeof parsed.items !== 'object' || Array.isArray(parsed.items)) {
@@ -113,6 +57,7 @@ function readWorldSave() {
       items,
       map: parsed.map === 'outside' ? 'outside' : 'inside',
       zone: ['map', 'car', 'errand'].includes(parsed.zone) ? parsed.zone : 'map',
+      morale: Number.isInteger(parsed.morale) && parsed.morale >= 0 && parsed.morale <= 100 ? parsed.morale : 50,
       error: '',
     }
   } catch {
@@ -121,15 +66,39 @@ function readWorldSave() {
       items: {},
       map: 'inside',
       zone: 'map',
+      morale: 50,
       error: 'Saved world data could not be loaded. This session can still be played, but changes will not overwrite the saved data.',
     }
   }
 }
 
+function readTaskSave() {
+  try {
+    const saved = window.localStorage.getItem(tasksSaveKey)
+    if (!saved) return initialTasks
+    const parsed = JSON.parse(saved)
+    if (!Array.isArray(parsed)) throw new Error('Saved tasks are not a list.')
+
+    const validTasks = parsed.filter((task) => (
+      Number.isInteger(task.id)
+      && task.id > 0
+      && typeof task.title === 'string'
+      && task.title.trim().length > 0
+      && ['inside', 'outside'].includes(task.category)
+    )).map((task) => ({ ...task, title: task.title.trim().slice(0, 100) }))
+    return validTasks.length ? validTasks : initialTasks
+  } catch {
+    return initialTasks
+  }
+}
+
 function App() {
   const [worldData, setWorldData] = useState(readWorldSave)
-  const [tasks, setTasks] = useState(initialTasks)
-  const [activeTaskId, setActiveTaskId] = useState(worldData.map === 'outside' && worldData.zone !== 'map' ? 2 : 1)
+  const [tasks, setTasks] = useState(readTaskSave)
+  const [activeTaskId, setActiveTaskId] = useState(() => {
+    const category = worldData.map === 'outside' && worldData.zone !== 'map' ? 'outside' : 'inside'
+    return tasks.find((task) => task.category === category)?.id ?? tasks[0]?.id
+  })
   const [taskTitle, setTaskTitle] = useState('')
   const [taskCategory, setTaskCategory] = useState('inside')
   const [difficulty, setDifficulty] = useState('Easy')
@@ -143,11 +112,13 @@ function App() {
   const [worldMap, setWorldMap] = useState(worldData.map)
   const [selectedZone, setSelectedZone] = useState(worldData.zone)
   const [selectedRoomItem, setSelectedRoomItem] = useState('Walk')
+  const [buildMode, setBuildMode] = useState(false)
   const [defenseMode, setDefenseMode] = useState(false)
   const [worldScore, setWorldScore] = useState(0)
   const [worldNotice, setWorldNotice] = useState('')
   const [worldInteraction, setWorldInteraction] = useState(null)
   const [storageError, setStorageError] = useState('')
+  const [taskStorageError, setTaskStorageError] = useState('')
   const canvasRef = useRef(null)
   const worldCanvasRef = useRef(null)
   const worldEngineRef = useRef({
@@ -164,7 +135,9 @@ function App() {
     activeSpot: null,
   })
   const timerEndsAt = useRef(0)
-  const nextTaskId = useRef(3)
+  const worldInteractionRef = useRef(worldInteraction)
+  const worldActionRef = useRef(null)
+  const nextTaskId = useRef(Math.max(0, ...tasks.map((task) => task.id)) + 1)
 
   const activeTask = tasks.find((task) => task.id === activeTaskId)
   const mode = activeTask?.category === 'outside' ? 'outside' : 'inside'
@@ -180,6 +153,7 @@ function App() {
         items: nextData.items,
         map: nextData.map,
         zone: nextData.zone,
+        morale: nextData.morale,
       }))
       setStorageError('')
     } catch {
@@ -189,9 +163,22 @@ function App() {
 
   const launchWorldZone = useCallback((zone) => {
     setWorldInteraction(null)
+    if (zone === 'yard') {
+      setWorldMap('outside')
+      setSelectedZone('map')
+      setBuildMode(false)
+      setDefenseMode(false)
+      commitWorldData({ ...worldData, map: 'outside', zone: 'map' })
+      const outsideTask = tasks.find((task) => task.category === 'outside')
+      if (outsideTask) setActiveTaskId(outsideTask.id)
+      setWorldNotice('You stepped outside. Walk to the car or errand stop to begin.')
+      return
+    }
+
     if (zone === 'home') {
       setWorldMap('inside')
       setSelectedZone('map')
+      setBuildMode(false)
       setDefenseMode(false)
       commitWorldData({ ...worldData, map: 'inside', zone: 'map' })
       const insideTask = tasks.find((task) => task.category === 'inside')
@@ -749,11 +736,7 @@ function App() {
         const spotId = nearbySpot?.id || null
         if (spotId !== engine.activeSpot) {
           engine.activeSpot = spotId
-          if (!inside && nearbySpot) {
-            launchWorldZone(nearbySpot.id === 'front-door' ? 'home' : nearbySpot.id)
-          } else {
-            setWorldInteraction(nearbySpot)
-          }
+          setWorldInteraction(nearbySpot)
         }
       }
 
@@ -820,9 +803,19 @@ function App() {
 
     const handleKeyDown = (event) => {
       const target = event.target
+      const engine = worldEngineRef.current
+      if (
+        selectedZone === 'map'
+        && event.key.toLowerCase() === 'e'
+        && worldInteractionRef.current
+        && !(target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName))
+      ) {
+        event.preventDefault()
+        worldActionRef.current?.()
+        return
+      }
       if (target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
 
-      const engine = worldEngineRef.current
       if (selectedZone === 'map' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D'].includes(event.key)) {
         event.preventDefault()
         engine.keys.add(event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
@@ -864,7 +857,14 @@ function App() {
 
     const task = { id: nextTaskId.current, title, category: taskCategory }
     nextTaskId.current += 1
-    setTasks((currentTasks) => [...currentTasks, task])
+    const updatedTasks = [...tasks, task]
+    setTasks(updatedTasks)
+    try {
+      window.localStorage.setItem(tasksSaveKey, JSON.stringify(updatedTasks))
+      setTaskStorageError('')
+    } catch {
+      setTaskStorageError('Your browser blocked saving tasks locally. Newly added tasks may not survive a reload.')
+    }
     setActiveTaskId(task.id)
     setTaskTitle('')
   }
@@ -948,7 +948,11 @@ function App() {
     setWorldMap(map)
     setSelectedZone('map')
     setDefenseMode(false)
+    setBuildMode(false)
     commitWorldData({ ...worldData, map, zone: 'map' })
+    const task = tasks.find((candidate) => candidate.category === map)
+    if (task) setActiveTaskId(task.id)
+    setWorldInteraction(null)
   }
 
   function returnToWorldMap() {
@@ -1001,20 +1005,16 @@ function App() {
       return Math.hypot(point.x - x, point.y - y) < 27
     })
     if (hitSpot) {
-      if (worldMap === 'outside') {
-        launchWorldZone(hitSpot.id === 'front-door' ? 'home' : hitSpot.id)
-      } else {
-        setWorldInteraction(hitSpot)
-        const engine = worldEngineRef.current
-        engine.activeSpot = Math.hypot(
-          engine.player.col - (hitSpot.col + 0.5),
-          engine.player.row - (hitSpot.row + 0.5),
-        ) < 0.72 ? hitSpot.id : null
-      }
+      setWorldInteraction(hitSpot)
+      const engine = worldEngineRef.current
+      engine.activeSpot = Math.hypot(
+        engine.player.col - (hitSpot.col + 0.5),
+        engine.player.row - (hitSpot.row + 0.5),
+      ) < 0.72 ? hitSpot.id : null
       return
     }
 
-    if (worldMap === 'inside' && selectedRoomItem !== 'Walk') {
+    if (worldMap === 'inside' && buildMode && selectedRoomItem !== 'Walk') {
       const key = `${column}:${rowIndex}`
       const existingItem = roomItems[key]
       if (existingItem) {
@@ -1113,18 +1113,36 @@ function App() {
   function handleWorldInteraction() {
     if (!worldInteraction) return
     if (worldInteraction.id === 'build') {
-      setSelectedRoomItem('Walk')
-      setWorldNotice('Build spot ready. Select an item and tap a room tile to place it.')
+      setBuildMode(true)
+      setSelectedRoomItem('Rug')
+      setWorldNotice('Build mode is on. Choose an item, then tap an empty room tile to place it.')
     } else if (worldInteraction.id === 'pet') {
-      setWorldNotice('Your pet is delighted you stopped by. That counts as a tiny win!')
+      if (worldData.morale >= 100) {
+        setWorldNotice('Your companion is already fully cheered up. They’re happy you stopped by!')
+      } else {
+        const morale = Math.min(100, worldData.morale + 10)
+        commitWorldData({ ...worldData, morale })
+        setWorldNotice(`Your companion is cheered up! Morale +10 (${morale}/100).`)
+      }
     } else if (worldInteraction.id === 'closet') {
-      setWorldNotice('The Closet Villain retreats when you pick one small thing to put away.')
+      const barricades = Object.values(roomItems).filter((item) => item === 'Barricade').length
+      const threat = isLocked || barricades >= 3
+        ? 'Low'
+        : isRunning || barricades > 0 ? 'Medium' : 'High'
+      setWorldNotice(`Closet Villain threat: ${threat}. ${barricades} barricade${barricades === 1 ? '' : 's'} guarding the room.`)
+    } else if (worldInteraction.id === 'front-door' && worldMap === 'inside') {
+      launchWorldZone('yard')
     } else if (worldInteraction.id === 'car' || worldInteraction.id === 'errand') {
       launchWorldZone(worldInteraction.id)
     } else if (worldInteraction.id === 'front-door') {
       launchWorldZone('home')
     }
   }
+
+  useEffect(() => {
+    worldInteractionRef.current = worldInteraction
+    worldActionRef.current = handleWorldInteraction
+  })
 
   const timerControls = (
     <>
@@ -1204,7 +1222,9 @@ function App() {
         .world-card { padding-bottom: 18px; }
         .world-heading, .zone-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
         .world-heading .section-lead { margin-bottom: 0 !important; }
+        .world-stats { display: grid; justify-items: end; gap: 5px; }
         .points-pill { flex: 0 0 auto; border: 1px solid #f1dfb6; border-radius: 999px; padding: 6px 11px; color: #78551f; background: #fff8e9; font-size: .82rem; font-weight: 800; }
+        .morale-pill { border: 1px solid #d5ebdf; border-radius: 999px; padding: 4px 10px; color: #376a50; background: #f0faf3; font-size: .76rem; font-weight: 750; }
         .world-tabs { margin-top: 17px; }
         .world-instructions { margin: 14px 0 0 !important; color: var(--muted); font-size: .84rem; }
         .world-canvas { display: block; width: 100%; height: 380px; margin-top: 10px; border: 1px solid #dce5ee; border-radius: 13px; cursor: crosshair; touch-action: none; }
@@ -1235,6 +1255,8 @@ function App() {
         .world-interaction { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 11px 13px; border: 1px solid #f0dda8; border-radius: 11px; background: #fff9e9; }
         .world-interaction strong { display: block; color: #5e4d28; font-size: .88rem; }
         .world-interaction p { margin: 2px 0 0; color: #786845; font-size: .8rem; }
+        .interaction-hint { color: #596a7d; font-weight: 700; }
+        .task-storage-warning { margin-top: 12px !important; color: #8a4c24; font-size: .8rem; }
         .interaction-button { min-height: 38px; padding: 7px 12px; white-space: nowrap; }
         .walk-controls { display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(2, 38px); justify-content: center; gap: 5px; margin: 11px auto 0; }
         .walk-controls button { border: 1px solid #d9e1eb; border-radius: 9px; color: #35485f; background: #f7f9fc; font-size: 1.05rem; font-weight: 800; cursor: pointer; touch-action: manipulation; }
@@ -1363,6 +1385,7 @@ function App() {
               </li>
             ))}
           </ul>
+          {taskStorageError && <p className="task-storage-warning" role="status">{taskStorageError}</p>}
         </section>
 
         {view === 'world' && (
@@ -1372,7 +1395,10 @@ function App() {
                 <h2 id="world-heading">Top-Down World</h2>
                 <p className="section-lead">Explore your home base and head out on a small quest.</p>
               </div>
-              <span className="points-pill" aria-live="polite">✨ {points} World Points</span>
+              <div className="world-stats" aria-live="polite">
+                <span className="points-pill">✨ {points} World Points</span>
+                <span className="morale-pill">💚 Morale {worldData.morale}/100</span>
+              </div>
             </div>
 
             <div className="world-tabs" role="group" aria-label="World map">
@@ -1399,7 +1425,9 @@ function App() {
                 <p className="world-instructions">
                   {defenseMode
                     ? 'Defense test active: click or tap red hazards before they reach the center. Barricade tiles block or slow them.'
-                    : 'Walk with arrows / WASD, tap a floor tile, or use the D-pad. Choose a build tool to place an item on a tile.'}
+                    : buildMode
+                      ? 'Build mode: select an item, then tap an empty tile to place it. Choose Remove / Refund to pick items back up.'
+                      : 'Walk with arrows / WASD, tap a floor tile, or use the D-pad. Walk up to a station and press E or tap its prompt.'}
                 </p>
                 <div className="canvas-locked">
                   <canvas
@@ -1420,14 +1448,14 @@ function App() {
                     </div>
                   )}
                 </div>
-                {worldInteraction && !worldInteraction.auto && (
+                {worldInteraction && (
                   <div className="world-interaction" role="status">
                     <div>
                       <strong>{worldInteraction.title}</strong>
-                      <p>{worldInteraction.action}</p>
+                      <p>{worldInteraction.action} <span className="interaction-hint">Press E or tap to interact.</span></p>
                     </div>
                     <button type="button" className="quest-button interaction-button" onClick={handleWorldInteraction}>
-                      {worldInteraction.id === 'build' ? 'Open Build Tools' : worldInteraction.id === 'closet' ? 'Face the Villain' : 'Visit Pet Spot'}
+                      {worldInteraction.id === 'build' ? 'E / Tap · Build' : worldInteraction.id === 'closet' ? 'E / Tap · Inspect Closet' : worldInteraction.id === 'pet' ? 'E / Tap · Cheer Pet' : worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : worldMap === 'inside' ? 'E / Tap · Step Outside' : 'E / Tap · Go Inside'}
                     </button>
                   </div>
                 )}
@@ -1438,6 +1466,20 @@ function App() {
                   <button type="button" className="walk-right" aria-label="Walk right" onClick={() => walkOneTile('right')}>→</button>
                 </div>
                 <div className="world-controls">
+                  <button
+                    type="button"
+                    className={`quest-button build-toggle${buildMode ? ' active' : ''}`}
+                    aria-pressed={buildMode}
+                    onClick={() => {
+                      const enabled = !buildMode
+                      setBuildMode(enabled)
+                      setSelectedRoomItem(enabled ? 'Rug' : 'Walk')
+                      setWorldInteraction(null)
+                    }}
+                  >
+                    {buildMode ? 'Exit Build Mode' : 'Build / Barricade'}
+                  </button>
+                  {buildMode && (
                   <div className="room-tools">
                     <span className="field-label">Build palette · World Points</span>
                     <div className="item-picker" role="group" aria-label="Room item to place">
@@ -1455,11 +1497,18 @@ function App() {
                       ))}
                     </div>
                   </div>
+                  )}
                   <button
                     type="button"
                     className={`quest-button defense-button${defenseMode ? ' active' : ''}`}
                     aria-pressed={defenseMode}
-                    onClick={() => { setDefenseMode((enabled) => !enabled); setWorldScore(0); setWorldNotice('') }}
+                    onClick={() => {
+                      const enabled = !defenseMode
+                      setDefenseMode(enabled)
+                      if (enabled) setBuildMode(false)
+                      setWorldScore(0)
+                      setWorldNotice('')
+                    }}
                   >
                     {defenseMode ? 'Stop Defense Test' : 'Test Barricade Defense'}
                   </button>
@@ -1488,6 +1537,17 @@ function App() {
                       <button type="button" className="walk-down" aria-label="Walk down" onClick={() => walkOneTile('down')}>↓</button>
                       <button type="button" className="walk-right" aria-label="Walk right" onClick={() => walkOneTile('right')}>→</button>
                     </div>
+                    {worldInteraction && (
+                      <div className="world-interaction" role="status">
+                        <div>
+                          <strong>{worldInteraction.title}</strong>
+                          <p>{worldInteraction.action} <span className="interaction-hint">Press E or tap to interact.</span></p>
+                        </div>
+                        <button type="button" className="quest-button interaction-button" onClick={handleWorldInteraction}>
+                          {worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : 'E / Tap · Go Inside'}
+                        </button>
+                      </div>
+                    )}
                     <div className="zone-buttons">
                       <button type="button" onClick={() => launchWorldZone('car')}><strong>🚗 Car</strong><span>Driving Minigame</span></button>
                       <button type="button" onClick={() => launchWorldZone('errand')}><strong>🛒 Errand Stop</strong><span>Cart Dash</span></button>
