@@ -5,6 +5,29 @@ export const ROOM_ITEM_NAMES = ['Rug', 'Desk', 'Plant', 'Barricade']
 export const ROOM_ITEM_COSTS = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
 export const BARRICADE_DURABILITY = 3
 export const BARRICADE_REPAIR_COST = 5
+export const STARTER_PETS = [
+  { id: 'cat', name: 'Cat', emoji: '🐈' },
+  { id: 'fox', name: 'Fox', emoji: '🦊' },
+  { id: 'dragon', name: 'Baby Dragon', emoji: '🐉' },
+  { id: 'slime', name: 'Slime', emoji: '🟢' },
+]
+
+export function makeDefaultCompanion() {
+  return {
+    unlockedPets: STARTER_PETS.map((pet) => pet.id),
+    activePetId: 'cat',
+    mood: 70,
+    bondXP: 0,
+    bondLevel: 1,
+    followUntil: 0,
+    isHiding: false,
+    hideRoom: null,
+    hideSpot: null,
+    buff: null,
+    buffUntil: 0,
+    nextRepairAt: 0,
+  }
+}
 
 export const HOUSE_ROOMS = {
   living: {

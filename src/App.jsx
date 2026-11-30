@@ -11,6 +11,8 @@ import {
   ROOM_GRID as roomGrid,
   ROOM_ITEM_COSTS as roomItemCosts,
   ROOM_ITEM_NAMES as roomItemNames,
+  STARTER_PETS,
+  makeDefaultCompanion,
   makeEmptyHouseRooms,
   outsideMetrics,
   roomMetrics,
@@ -39,6 +41,39 @@ const worldSaveKey = 'procrastination-quest-world'
 const tasksSaveKey = 'procrastination-quest-tasks'
 const worldPointsPerUnlock = 25
 const emptyRoomItems = Object.freeze({})
+const BOSS_REWARD_POINTS = 50
+const FOLLOW_DURATION_MS = 75_000
+const PET_BUFF_DURATION_MS = 5 * 60_000
+const petById = Object.fromEntries(STARTER_PETS.map((pet) => [pet.id, pet]))
+
+function normalizeCompanion(source) {
+  const defaults = makeDefaultCompanion()
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return defaults
+  const unlockedPets = Array.isArray(source.unlockedPets)
+    ? [...new Set(source.unlockedPets.filter((id) => STARTER_PETS.some((pet) => pet.id === id)))]
+    : defaults.unlockedPets
+  if (!unlockedPets.length) unlockedPets.push(defaults.activePetId)
+  const hideSpot = source.hideSpot
+  const bondXP = Number.isFinite(source.bondXP) ? Math.max(0, Math.floor(source.bondXP)) : 0
+  const isHiding = source.isHiding === true
+  return {
+    ...defaults,
+    unlockedPets,
+    activePetId: unlockedPets.includes(source.activePetId) ? source.activePetId : unlockedPets[0],
+    mood: Number.isFinite(source.mood) ? Math.max(0, Math.min(100, Math.round(source.mood))) : defaults.mood,
+    bondXP,
+    bondLevel: Math.floor(bondXP / 100) + 1,
+    followUntil: Number.isFinite(source.followUntil) ? Math.max(0, source.followUntil) : 0,
+    isHiding,
+    hideRoom: HOUSE_ROOM_IDS.includes(source.hideRoom) ? source.hideRoom : isHiding ? 'living' : null,
+    hideSpot: hideSpot && Number.isFinite(hideSpot.col) && Number.isFinite(hideSpot.row)
+      ? { col: Math.max(0.5, Math.min(roomGrid.columns - 0.5, hideSpot.col)), row: Math.max(0.5, Math.min(roomGrid.rows - 0.5, hideSpot.row)) }
+      : isHiding ? { col: 7.5, row: 5.5 } : null,
+    buff: ['boss-attack', 'auto-repair'].includes(source.buff) ? source.buff : null,
+    buffUntil: Number.isFinite(source.buffUntil) ? Math.max(0, source.buffUntil) : 0,
+    nextRepairAt: Number.isFinite(source.nextRepairAt) ? Math.max(0, source.nextRepairAt) : 0,
+  }
+}
 
 function roundedRectPath(context, x, y, width, height, radius) {
   const safeRadius = Math.min(Math.max(0, radius), Math.abs(width) / 2, Math.abs(height) / 2)
@@ -124,7 +159,11 @@ function readWorldSave() {
         currentRoom: 'living',
         map: 'inside',
         zone: 'map',
-        morale: 50,
+        morale: 70,
+        companion: makeDefaultCompanion(),
+        closetThreat: 0,
+        boosterSlots: [null, null, null],
+        victoryBadges: [],
         error: '',
       }
     }
@@ -135,6 +174,10 @@ function readWorldSave() {
     }
 
     const rooms = makeEmptyHouseRooms()
+    const companion = normalizeCompanion(parsed.companion)
+    if (!parsed.companion && Number.isInteger(parsed.morale) && parsed.morale >= 0 && parsed.morale <= 100) {
+      companion.mood = parsed.morale
+    }
     if (parsed.rooms && typeof parsed.rooms === 'object' && !Array.isArray(parsed.rooms)) {
       HOUSE_ROOM_IDS.forEach((id) => {
         rooms[id] = {
@@ -151,7 +194,15 @@ function readWorldSave() {
       currentRoom: HOUSE_ROOM_IDS.includes(parsed.currentRoom) ? parsed.currentRoom : 'living',
       map: parsed.map === 'outside' ? 'outside' : 'inside',
       zone: ['map', 'car', 'errand'].includes(parsed.zone) ? parsed.zone : 'map',
-      morale: Number.isInteger(parsed.morale) && parsed.morale >= 0 && parsed.morale <= 100 ? parsed.morale : 50,
+      morale: companion.mood,
+      companion,
+      closetThreat: Number.isFinite(parsed.closetThreat) ? Math.max(0, Math.min(100, Math.round(parsed.closetThreat))) : 0,
+      boosterSlots: Array.isArray(parsed.boosterSlots)
+        ? Array.from({ length: 3 }, (_, index) => ['focus-spark', 'calm-shield', 'pet-treat'].includes(parsed.boosterSlots[index]) ? parsed.boosterSlots[index] : null)
+        : [null, null, null],
+      victoryBadges: Array.isArray(parsed.victoryBadges)
+        ? parsed.victoryBadges.filter((badge) => typeof badge === 'string').slice(-20)
+        : [],
       error: '',
     }
   } catch {
@@ -161,7 +212,11 @@ function readWorldSave() {
       currentRoom: 'living',
       map: 'inside',
       zone: 'map',
-      morale: 50,
+      morale: 70,
+      companion: makeDefaultCompanion(),
+      closetThreat: 0,
+      boosterSlots: [null, null, null],
+      victoryBadges: [],
       error: 'Saved world data could not be loaded. This session can still be played, but changes will not overwrite the saved data.',
     }
   }
@@ -219,8 +274,11 @@ function App() {
   const [activeDrawer, setActiveDrawer] = useState('')
   const [storageError, setStorageError] = useState('')
   const [taskStorageError, setTaskStorageError] = useState('')
+  const [petClock, setPetClock] = useState(Date.now)
   const canvasRef = useRef(null)
   const worldCanvasRef = useRef(null)
+  const worldDataRef = useRef(worldData)
+  const previousThreatRef = useRef(0)
   const worldEngineRef = useRef({
     scene: '',
     hazards: [],
@@ -235,8 +293,10 @@ function App() {
     activeSpot: null,
     doorLock: null,
     doorCooldownUntil: 0,
+    boss: null,
   })
   const timerEndsAt = useRef(0)
+  const timerExpiredRef = useRef(false)
   const worldInteractionRef = useRef(worldInteraction)
   const worldActionRef = useRef(null)
   const nextTaskId = useRef(Math.max(0, ...tasks.map((task) => task.id)) + 1)
@@ -251,6 +311,7 @@ function App() {
     : emptyRoomItems
 
   const commitWorldData = useCallback((nextData) => {
+    worldDataRef.current = nextData
     setWorldData(nextData)
     if (nextData.error) return
     try {
@@ -261,12 +322,152 @@ function App() {
         map: nextData.map,
         zone: nextData.zone,
         morale: nextData.morale,
+        companion: nextData.companion,
+        closetThreat: nextData.closetThreat,
+        boosterSlots: nextData.boosterSlots,
+        victoryBadges: nextData.victoryBadges,
       }))
       setStorageError('')
     } catch {
       setStorageError('Your browser blocked saving the world locally. Placed items and points will reset after reload.')
     }
   }, [])
+
+  const persistCompanion = useCallback((companion, updates = {}) => {
+    const normalized = normalizeCompanion(companion)
+    const currentWorldData = worldDataRef.current
+    commitWorldData({
+      ...currentWorldData,
+      ...updates,
+      companion: normalized,
+      morale: normalized.mood,
+    })
+  }, [commitWorldData])
+
+  const changeClosetThreat = useCallback((amount) => {
+    const currentWorldData = worldDataRef.current
+    const closetThreat = Math.max(0, Math.min(100, (currentWorldData.closetThreat || 0) + amount))
+    let companion = currentWorldData.companion || makeDefaultCompanion()
+    if (closetThreat >= 75 && !companion.isHiding) {
+      const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
+      const room = HOUSE_ROOMS[hideRoom]
+      let hideSpot = { col: 1.5, row: 1.5 }
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const col = 1 + Math.floor(Math.random() * (roomGrid.columns - 2))
+        const row = 1 + Math.floor(Math.random() * (roomGrid.rows - 2))
+        const reserved = room.doors.some((door) => door.col === col && door.row === row)
+          || room.spots.some((spot) => spot.col === col && spot.row === row)
+        const item = currentWorldData.rooms?.[hideRoom]?.items?.[`${col}:${row}`]
+        if (!reserved && !isBlockingItem(item)) {
+          hideSpot = { col: col + 0.5, row: row + 0.5 }
+          break
+        }
+      }
+      companion = {
+        ...companion,
+        isHiding: true,
+        hideRoom,
+        hideSpot,
+        followUntil: 0,
+      }
+      setWorldNotice('The closet threat spooked your companion. Search the rooms to comfort them.')
+    }
+    commitWorldData({ ...currentWorldData, closetThreat, companion })
+  }, [commitWorldData])
+
+  const spookPet = useCallback((message = 'The event startled your companion. They are hiding somewhere in the house.') => {
+    const currentWorldData = worldDataRef.current
+    const companion = currentWorldData.companion || makeDefaultCompanion()
+    if (companion.isHiding) return
+    const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
+    const room = HOUSE_ROOMS[hideRoom]
+    let hideSpot = { col: 1.5, row: 1.5 }
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const col = 1 + Math.floor(Math.random() * (roomGrid.columns - 2))
+      const row = 1 + Math.floor(Math.random() * (roomGrid.rows - 2))
+      const reserved = room.doors.some((door) => door.col === col && door.row === row)
+        || room.spots.some((spot) => spot.col === col && spot.row === row)
+      const item = currentWorldData.rooms?.[hideRoom]?.items?.[`${col}:${row}`]
+      if (!reserved && !isBlockingItem(item)) {
+        hideSpot = { col: col + 0.5, row: row + 0.5 }
+        break
+      }
+    }
+    persistCompanion({ ...companion, isHiding: true, hideRoom, hideSpot, followUntil: 0 })
+    setWorldNotice(message)
+  }, [persistCompanion])
+
+  function launchBossFight() {
+    const threat = Math.max(0, Math.min(100, worldData.closetThreat || 0))
+    const engine = worldEngineRef.current
+    setWorldMap('inside')
+    setCurrentRoom('bedroom')
+    setSelectedZone('boss')
+    setActiveDrawer('')
+    setDefenseMode(false)
+    setBuildMode(false)
+    engine.scene = 'boss'
+    engine.roomId = 'bedroom'
+    engine.player = { col: 7.5, row: 5.5 }
+    engine.path = []
+    engine.keys.clear()
+    engine.hazards = []
+    engine.boss = {
+      hp: 100 + threat * 2,
+      maxHp: 100 + threat * 2,
+      player: { x: 0.5, y: 0.82 },
+      playerHp: 100 + (worldData.boosterSlots || []).filter((slot) => slot === 'calm-shield').length * 20,
+      playerShots: [],
+      bossShots: [],
+      lastPlayerShot: 0,
+      lastBossShot: 0,
+      lastHitAt: 0,
+      ended: false,
+      won: false,
+      fireRequested: false,
+    }
+    commitWorldData({ ...worldData, currentRoom: 'bedroom', map: 'inside', zone: 'map' })
+    setWorldNotice(`The Closet Villain emerged at ${threat}% threat. Dodge and fight!`)
+  }
+
+  const finishBossFight = useCallback((won) => {
+    const companion = worldData.companion || makeDefaultCompanion()
+    const bondXP = companion.bondXP + (won ? 50 : 0)
+    const nextCompanion = {
+      ...companion,
+      bondXP,
+      bondLevel: Math.floor(bondXP / 100) + 1,
+      mood: Math.min(100, companion.mood + (won ? 10 : 0)),
+      followUntil: 0,
+    }
+    if (!nextCompanion.isHiding) {
+      nextCompanion.isHiding = true
+      nextCompanion.hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
+      nextCompanion.hideSpot = {
+        col: 1.5 + Math.floor(Math.random() * (roomGrid.columns - 2)),
+        row: 1.5 + Math.floor(Math.random() * (roomGrid.rows - 2)),
+      }
+    }
+    const badge = `Closet Villain · ${new Date().toLocaleDateString()}`
+    commitWorldData({
+      ...worldData,
+      points: worldData.points + (won ? BOSS_REWARD_POINTS : 0),
+      closetThreat: won ? 0 : worldData.closetThreat,
+      companion: nextCompanion,
+      morale: nextCompanion.mood,
+      victoryBadges: won ? [...(worldData.victoryBadges || []), badge].slice(-20) : worldData.victoryBadges || [],
+    })
+    setSelectedZone('map')
+    setWorldMap('inside')
+    setCurrentRoom('bedroom')
+    worldEngineRef.current.player = { col: 7.5, row: 5.5 }
+    worldEngineRef.current.roomId = 'bedroom'
+    worldEngineRef.current.path = []
+    setActiveDrawer('pet-villain')
+    setWorldNotice(won
+      ? `Victory! +${BOSS_REWARD_POINTS} World Points and +50 Pet XP. Your companion is hiding somewhere in the house.`
+      : 'The Closet Villain got away. Your companion is hiding somewhere in the house; prepare and try again.')
+  }, [commitWorldData, worldData])
 
   const launchWorldZone = useCallback((zone) => {
     setWorldInteraction(null)
@@ -347,14 +548,69 @@ function App() {
     const timerId = window.setInterval(() => {
       const remaining = Math.max(0, Math.ceil((timerEndsAt.current - Date.now()) / 1000))
       setSecondsLeft(remaining)
-      if (remaining === 0) {
+      if (remaining === 0 && !timerExpiredRef.current) {
+        timerExpiredRef.current = true
         setIsRunning(false)
         setIsLocked(true)
+        changeClosetThreat(10)
       }
     }, 100)
 
     return () => window.clearInterval(timerId)
-  }, [isRunning])
+  }, [isRunning, changeClosetThreat])
+
+  useEffect(() => {
+    if (!isLocked) return undefined
+    const overdueId = window.setInterval(() => changeClosetThreat(10), 15_000)
+    return () => window.clearInterval(overdueId)
+  }, [isLocked, changeClosetThreat])
+
+  useEffect(() => {
+    const threat = worldData.closetThreat || 0
+    const crossedHighThreat = previousThreatRef.current < 75 && threat >= 75
+    previousThreatRef.current = threat
+    if (crossedHighThreat && !worldData.companion?.isHiding) {
+      spookPet('The closet threat is intense. Your companion hid somewhere in the house.')
+    }
+  }, [worldData.closetThreat, worldData.companion?.isHiding, spookPet])
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      const now = Date.now()
+      setPetClock(now)
+      const companion = worldData.companion || makeDefaultCompanion()
+      if (companion.buff && companion.buffUntil > 0 && companion.buffUntil <= now) {
+        persistCompanion({ ...companion, buff: null, buffUntil: 0, nextRepairAt: 0 })
+        return
+      }
+      if (companion.buff !== 'auto-repair' || now < companion.nextRepairAt) return
+      for (const roomId of HOUSE_ROOM_IDS) {
+        const items = worldData.rooms?.[roomId]?.items || {}
+        const damaged = Object.entries(items).find(([, item]) => (
+          itemType(item) === 'Barricade'
+          && (Number.isInteger(item.durability) ? item.durability : BARRICADE_DURABILITY) < BARRICADE_DURABILITY
+        ))
+        if (!damaged) continue
+        const [key, item] = damaged
+        const rooms = { ...worldData.rooms }
+        rooms[roomId] = {
+          ...rooms[roomId],
+          items: {
+            ...items,
+            [key]: { ...item, durability: item.durability + 1 },
+          },
+        }
+        commitWorldData({
+          ...worldData,
+          rooms,
+          companion: { ...companion, nextRepairAt: now + 10_000 },
+        })
+        setWorldNotice(`Your pet patched a barricade in the ${HOUSE_ROOMS[roomId].name}.`)
+        return
+      }
+    }, 1000)
+    return () => window.clearInterval(intervalId)
+  }, [worldData, commitWorldData, persistCompanion])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -501,9 +757,11 @@ function App() {
     const context = canvas.getContext('2d')
     if (!context) return undefined
 
-    const scene = worldMap === 'inside'
-      ? `inside:${defenseMode ? 'defense' : 'room'}:${currentRoom}`
-      : `outside:${selectedZone}`
+    const scene = selectedZone === 'boss'
+      ? 'boss'
+      : worldMap === 'inside'
+        ? `inside:${defenseMode ? 'defense' : 'room'}:${currentRoom}`
+        : `outside:${selectedZone}`
     const engine = worldEngineRef.current
     const activeSpots = worldMap === 'inside' ? HOUSE_ROOMS[currentRoom].spots : outsideSpots
     if (engine.scene !== scene) {
@@ -525,8 +783,12 @@ function App() {
       engine.doorLock = null
     }
 
-    const animateDefense = worldMap === 'inside' && defenseMode && !isLocked
+    const animateDefense = worldMap === 'inside'
+      && selectedZone === 'map'
+      && (defenseMode || (worldData.closetThreat || 0) >= 70)
+      && !isLocked
     const animateWorld = selectedZone === 'map'
+    const animateBoss = selectedZone === 'boss' && !isLocked
     const animateMinigame = worldMap === 'outside'
       && (selectedZone === 'car' || selectedZone === 'errand')
       && isRunning && !isLocked
@@ -538,6 +800,7 @@ function App() {
       const grid = inside ? roomGrid : outsideGrid
       const metrics = inside ? roomMetrics(width, height) : outsideMetrics(width, height)
       const room = inside ? HOUSE_ROOMS[currentRoom] : null
+      const companion = worldData.companion || makeDefaultCompanion()
       context.fillStyle = inside ? room.floor[0] : '#c9e2c1'
       context.fillRect(0, 0, width, height)
 
@@ -607,6 +870,31 @@ function App() {
       activeSpots.forEach((spot) => {
         depthObjects.push({ type: 'spot', spot, col: spot.col + 0.5, row: spot.row + 0.5, depth: spot.col + spot.row + 1 })
       })
+      if (inside) {
+        if (companion.isHiding && companion.hideRoom === currentRoom && companion.hideSpot) {
+          depthObjects.push({
+            type: 'pet',
+            col: companion.hideSpot.col,
+            row: companion.hideSpot.row,
+            hiding: true,
+            depth: companion.hideSpot.col + companion.hideSpot.row + 1,
+          })
+        } else if (companion.followUntil > Date.now() && !companion.isHiding) {
+          depthObjects.push({
+            type: 'pet',
+            col: Math.max(0.5, Math.min(roomGrid.columns - 0.5, engine.player.col - 0.55)),
+            row: Math.max(0.5, Math.min(roomGrid.rows - 0.5, engine.player.row + 0.28)),
+            depth: engine.player.col + engine.player.row + 1.15,
+          })
+        } else if (currentRoom === 'living' && !companion.isHiding) {
+          depthObjects.push({
+            type: 'pet',
+            col: HOUSE_ROOMS.living.spots.find((spot) => spot.id === 'pet').col + 0.5,
+            row: HOUSE_ROOMS.living.spots.find((spot) => spot.id === 'pet').row + 0.5,
+            depth: 9,
+          })
+        }
+      }
       depthObjects.push({
         type: 'player',
         col: engine.player.col,
@@ -676,6 +964,25 @@ function App() {
           return
         }
 
+        if (object.type === 'pet') {
+          const pet = petById[companion.activePetId] || STARTER_PETS[0]
+          context.font = `${Math.max(17, Math.min(metrics.tileWidth, metrics.tileHeight) * 0.48)}px system-ui`
+          context.textAlign = 'center'
+          context.textBaseline = 'middle'
+          if (object.hiding) {
+            context.fillStyle = 'rgba(255,255,255,.82)'
+            ellipsePath(context, point.x, point.y - 5, 15, 9)
+            context.fill()
+            context.fillText(pet.emoji, point.x, point.y - 8)
+            context.font = 'bold 8px system-ui'
+            context.fillStyle = '#584b6a'
+            context.fillText('peek!', point.x, point.y + 10)
+          } else {
+            context.fillText(pet.emoji, point.x, point.y - 8)
+          }
+          return
+        }
+
         if (object.type === 'item') {
           const type = itemType(object.item)
           const color = itemColor(object.item)
@@ -737,9 +1044,13 @@ function App() {
         }
 
         const { spot } = object
+        const shakeX = spot.id === 'closet' && (worldData.closetThreat || 0) >= 70
+          ? Math.sin(performance.now() / 35) * 3
+          : 0
+        const spotX = point.x + shakeX
         const isActive = engine.activeSpot === spot.id
         context.fillStyle = isActive ? '#fff1aa' : 'rgba(255,255,255,.86)'
-        ellipsePath(context, point.x, point.y - 7, 17, 7)
+        ellipsePath(context, spotX, point.y - 7, 17, 7)
         context.fill()
         context.font = '19px system-ui'
         context.textAlign = 'center'
@@ -752,10 +1063,10 @@ function App() {
                 : spot.id === 'prep-counter' ? '🥣'
               : spot.id === 'car' ? '🚗'
                 : spot.id === 'errand' ? '🛒' : '🏠'
-        context.fillText(icon, point.x, point.y - 17)
+        context.fillText(icon, spotX, point.y - 17)
         context.font = 'bold 9px system-ui'
         context.fillStyle = '#263746'
-        context.fillText(spot.title, point.x, point.y + 8)
+        context.fillText(spot.title, spotX, point.y + 8)
       })
 
       if (defenseMode && inside) {
@@ -763,6 +1074,7 @@ function App() {
         engine.hazards.forEach((hazard) => {
           const point = gridToScreen(hazard.col, hazard.row, metrics)
           context.fillStyle = '#d55350'
+          if (hazard.shadow) context.fillStyle = '#5a3e78'
           context.beginPath()
           context.arc(point.x, point.y, 12, 0, Math.PI * 2)
           context.fill()
@@ -861,12 +1173,187 @@ function App() {
       context.fillText(isDriving ? '🚙' : '🛒', engine.playerX * width, playerY + playerHeight / 2)
     }
 
+    const drawBossFight = (width, height, elapsed, timestamp) => {
+      const boss = engine.boss
+      if (!boss || boss.ended) return
+      const room = HOUSE_ROOMS.bedroom
+      const metrics = roomMetrics(width, height)
+      const roomWidth = roomGrid.columns * metrics.tileWidth
+      const roomHeight = roomGrid.rows * metrics.tileHeight
+      context.fillStyle = '#29243b'
+      context.fillRect(0, 0, width, height)
+      context.fillStyle = room.wall
+      context.fillRect(metrics.originX, metrics.originY - metrics.wallHeight, roomWidth, metrics.wallHeight)
+      context.fillStyle = room.floor[0]
+      context.fillRect(metrics.originX, metrics.originY, roomWidth, roomHeight)
+      for (let row = 0; row < roomGrid.rows; row += 1) {
+        for (let col = 0; col < roomGrid.columns; col += 1) {
+          const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+          context.fillStyle = (col + row) % 2 ? room.floor[1] : room.floor[0]
+          context.fillRect(point.x - metrics.tileWidth / 2, point.y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
+          context.strokeStyle = 'rgba(57,43,76,.14)'
+          context.strokeRect(point.x - metrics.tileWidth / 2, point.y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
+        }
+      }
+
+      Object.entries(roomItems || {}).forEach(([key, item]) => {
+        if (itemType(item) !== 'Barricade' || (item.durability ?? BARRICADE_DURABILITY) <= 0) return
+        const [col, row] = key.split(':').map(Number)
+        const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+        context.fillStyle = itemColor(item)
+        context.fillRect(point.x - metrics.tileWidth * 0.36, point.y - metrics.tileHeight * 0.23, metrics.tileWidth * 0.72, metrics.tileHeight * 0.38)
+        context.strokeStyle = '#37424b'
+        context.lineWidth = 2
+        context.strokeRect(point.x - metrics.tileWidth * 0.36, point.y - metrics.tileHeight * 0.23, metrics.tileWidth * 0.72, metrics.tileHeight * 0.38)
+      })
+
+      const stepX = (engine.keys.has('ArrowRight') || engine.keys.has('d') ? 1 : 0)
+        - (engine.keys.has('ArrowLeft') || engine.keys.has('a') ? 1 : 0)
+      const stepY = (engine.keys.has('ArrowDown') || engine.keys.has('s') ? 1 : 0)
+        - (engine.keys.has('ArrowUp') || engine.keys.has('w') ? 1 : 0)
+      const stepLength = Math.hypot(stepX, stepY) || 1
+      boss.player.x = Math.max(0.08, Math.min(0.92, boss.player.x + (stepX / stepLength) * elapsed * 0.62))
+      boss.player.y = Math.max(0.48, Math.min(0.91, boss.player.y + (stepY / stepLength) * elapsed * 0.62))
+      boss.x = 0.5 + Math.sin(timestamp / 900) * 0.2
+      boss.y = 0.28 + Math.sin(timestamp / 550) * 0.025
+
+      if (timestamp - boss.lastPlayerShot > 240 && (engine.keys.has(' ') || engine.keys.has('space') || boss.fireRequested)) {
+        boss.lastPlayerShot = timestamp
+        boss.fireRequested = false
+        const boosted = worldData.companion?.buff === 'boss-attack' && worldData.companion.buffUntil > Date.now()
+        const focusBoost = (worldData.boosterSlots || []).filter((slot) => slot === 'focus-spark').length * 5
+        boss.playerShots.push({ x: boss.player.x, y: boss.player.y - 0.04, dy: -0.95, damage: (boosted ? 12.5 : 10) + focusBoost })
+      }
+      if (timestamp - boss.lastBossShot > 950) {
+        boss.lastBossShot = timestamp
+        const dx = boss.player.x - boss.x
+        const dy = boss.player.y - boss.y
+        const length = Math.hypot(dx, dy) || 1
+        boss.bossShots.push({ x: boss.x, y: boss.y + 0.04, dx: dx / length, dy: dy / length, speed: 0.34 })
+      }
+      boss.playerShots = boss.playerShots.filter((shot) => {
+        shot.y += shot.dy * elapsed
+        if (Math.hypot((shot.x - boss.x) * width, (shot.y - boss.y) * height) < 33) {
+          boss.hp = Math.max(0, boss.hp - shot.damage)
+          return false
+        }
+        return shot.y > 0
+      })
+      boss.bossShots = boss.bossShots.filter((shot) => {
+        shot.x += shot.dx * shot.speed * elapsed
+        shot.y += shot.dy * shot.speed * elapsed
+        let hitsBarricade = false
+        for (const [key, item] of Object.entries(roomItems || {})) {
+          const durability = Number.isInteger(item?.durability) ? item.durability : BARRICADE_DURABILITY
+          if (itemType(item) !== 'Barricade' || durability <= 0) continue
+          const [col, row] = key.split(':').map(Number)
+          const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+          if (
+            Math.abs(shot.x * width - point.x) < metrics.tileWidth * 0.38
+            && Math.abs(shot.y * height - point.y) < metrics.tileHeight * 0.3
+          ) {
+            hitsBarricade = true
+            const rooms = { ...worldData.rooms }
+            rooms.bedroom = {
+              ...rooms.bedroom,
+              items: { ...roomItems, [key]: { ...item, durability: durability - 1 } },
+            }
+            commitWorldData({ ...worldData, rooms })
+            setWorldNotice(durability === 1 ? 'A barricade absorbed the shot and broke!' : `A barricade absorbed the boss shot (${durability - 1} durability left).`)
+            break
+          }
+        }
+        if (hitsBarricade) return false
+        if (
+          Math.hypot((shot.x - boss.player.x) * width, (shot.y - boss.player.y) * height) < 20
+          && timestamp - boss.lastHitAt > 700
+        ) {
+          boss.lastHitAt = timestamp
+          boss.playerHp = Math.max(0, boss.playerHp - 12)
+          setWorldNotice(`The villain struck you. ${boss.playerHp} health remains.`)
+          return false
+        }
+        return shot.x > -0.1 && shot.x < 1.1 && shot.y > -0.1 && shot.y < 1.1
+      })
+      const companion = worldData.companion || makeDefaultCompanion()
+      if (!companion.isHiding && timestamp - (boss.lastPetAttackAt || 0) > 1100) {
+        boss.lastPetAttackAt = timestamp
+        const treatBoost = (worldData.boosterSlots || []).filter((slot) => slot === 'pet-treat').length * 4
+        boss.hp = Math.max(0, boss.hp - 4 - treatBoost)
+      }
+      if (boss.hp <= 0) {
+        boss.ended = true
+        finishBossFight(true)
+        return
+      }
+      if (boss.playerHp <= 0) {
+        boss.ended = true
+        finishBossFight(false)
+        return
+      }
+
+      const bossX = boss.x * width
+      const bossY = boss.y * height
+      context.fillStyle = 'rgba(35,21,48,.25)'
+      ellipsePath(context, bossX, bossY + 28, 38, 13)
+      context.fill()
+      context.fillStyle = '#44334f'
+      ellipsePath(context, bossX, bossY, 34, 29)
+      context.fill()
+      context.fillStyle = '#b58bd0'
+      ellipsePath(context, bossX, bossY - 5, 25, 20)
+      context.fill()
+      context.fillStyle = '#f1d8ff'
+      context.beginPath()
+      context.arc(bossX - 10, bossY - 4, 4, 0, Math.PI * 2)
+      context.arc(bossX + 10, bossY - 4, 4, 0, Math.PI * 2)
+      context.fill()
+      context.fillStyle = '#4b2d62'
+      context.fillRect(bossX - 43, bossY - 50, 86, 7)
+      context.fillStyle = '#e05e74'
+      context.fillRect(bossX - 41, bossY - 48, 82 * boss.hp / boss.maxHp, 3)
+      context.fillStyle = '#fff'
+      context.font = 'bold 12px system-ui'
+      context.textAlign = 'center'
+      context.fillText('CLOSET VILLAIN', bossX, bossY - 59)
+
+      boss.playerShots.forEach((shot) => {
+        context.fillStyle = '#ffe079'
+        context.beginPath()
+        context.arc(shot.x * width, shot.y * height, 5, 0, Math.PI * 2)
+        context.fill()
+      })
+      boss.bossShots.forEach((shot) => {
+        context.fillStyle = '#a64cba'
+        context.beginPath()
+        context.arc(shot.x * width, shot.y * height, 8, 0, Math.PI * 2)
+        context.fill()
+      })
+      if (!companion.isHiding) {
+        const pet = petById[companion.activePetId] || STARTER_PETS[0]
+        context.font = '25px system-ui'
+        context.textAlign = 'center'
+        context.fillText(pet.emoji, boss.player.x * width - 25, boss.player.y * height + 5)
+      }
+      context.fillStyle = '#4268d5'
+      roundedRectPath(context, boss.player.x * width - 12, boss.player.y * height - 19, 24, 34, 8)
+      context.fill()
+      context.fillStyle = '#f0bd91'
+      context.beginPath()
+      context.arc(boss.player.x * width, boss.player.y * height - 23, 8, 0, Math.PI * 2)
+      context.fill()
+      context.fillStyle = '#263746'
+      context.font = 'bold 12px system-ui'
+      context.textAlign = 'left'
+      context.fillText(`Your HP: ${boss.playerHp}`, metrics.originX + 8, metrics.originY + roomHeight - 14)
+    }
+
     const draw = (timestamp) => {
       const rect = canvas.getBoundingClientRect()
       const width = rect.width
       const height = rect.height
       if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-        if (animateDefense || animateWorld || animateMinigame) frameId = window.requestAnimationFrame(draw)
+        if (animateDefense || animateWorld || animateMinigame || animateBoss) frameId = window.requestAnimationFrame(draw)
         return
       }
       const pixelRatio = window.devicePixelRatio || 1
@@ -952,7 +1439,14 @@ function App() {
           }
         }
 
-        const nearbySpot = activeSpots.find((spot) => (
+        const companion = worldData.companion || makeDefaultCompanion()
+        const hiddenPetNearby = companion.isHiding
+          && companion.hideRoom === currentRoom
+          && companion.hideSpot
+          && Math.hypot(player.col - companion.hideSpot.col, player.row - companion.hideSpot.row) < 0.72
+        const nearbySpot = hiddenPetNearby
+          ? { id: 'hidden-pet', title: 'A hiding companion', action: 'Your companion is peeking out. Comfort them to earn Bond XP.' }
+          : activeSpots.find((spot) => (
           Math.hypot(player.col - (spot.col + 0.5), player.row - (spot.row + 0.5)) < 0.72
         ))
         const spotId = nearbySpot?.id || null
@@ -960,7 +1454,7 @@ function App() {
           engine.activeSpot = spotId
           setWorldInteraction(nearbySpot)
           if (spotId === 'quest-board') setActiveDrawer('quests')
-          if (spotId === 'pet' || spotId === 'closet') setActiveDrawer('pet-villain')
+          if (spotId === 'pet' || spotId === 'closet' || spotId === 'hidden-pet') setActiveDrawer('pet-villain')
           if (spotId === 'build') {
             setBuildMode(true)
             setSelectedRoomItem('Rug')
@@ -968,7 +1462,7 @@ function App() {
         }
       }
 
-      if (worldMap === 'inside') {
+      if (worldMap === 'inside' && selectedZone !== 'boss') {
         if (animateDefense && timestamp - engine.spawnTime > 1050) {
           engine.spawnTime = timestamp
           const side = Math.floor(Math.random() * 4)
@@ -976,6 +1470,7 @@ function App() {
             col: side === 0 ? Math.random() * roomGrid.columns : side === 1 ? 0.1 : side === 2 ? Math.random() * roomGrid.columns : roomGrid.columns - 0.1,
             row: side === 0 ? 0.1 : side === 1 ? Math.random() * roomGrid.rows : side === 2 ? roomGrid.rows - 0.1 : Math.random() * roomGrid.rows,
             lastHitAt: 0,
+            shadow: !defenseMode,
           })
         }
         engine.hazards = engine.hazards.filter((hazard) => {
@@ -1023,16 +1518,18 @@ function App() {
         drawRoomWorld(width, height, false)
       } else if (selectedZone === 'home') {
         drawRoomWorld(width, height, true)
+      } else if (selectedZone === 'boss') {
+        drawBossFight(width, height, elapsed, timestamp)
       } else {
         drawZoneGame(width, height, elapsed, timestamp)
       }
 
-      if (animateDefense || animateWorld || animateMinigame) frameId = window.requestAnimationFrame(draw)
+      if (animateDefense || animateWorld || animateMinigame || animateBoss) frameId = window.requestAnimationFrame(draw)
     }
 
     draw(performance.now())
     return () => window.cancelAnimationFrame(frameId)
-  }, [view, worldMap, currentRoom, selectedZone, defenseMode, roomItems, worldData, isRunning, isLocked, commitWorldData, launchWorldZone, enterHouseRoom])
+  }, [view, worldMap, currentRoom, selectedZone, defenseMode, roomItems, worldData, isRunning, isLocked, commitWorldData, launchWorldZone, enterHouseRoom, finishBossFight])
 
   useEffect(() => {
     if (view !== 'world') return undefined
@@ -1051,6 +1548,15 @@ function App() {
         return
       }
       if (target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
+
+      if (selectedZone === 'boss') {
+        const isMove = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D'].includes(event.key)
+        const isFire = event.code === 'Space'
+        if (!isMove && !isFire) return
+        event.preventDefault()
+        engine.keys.add(isFire ? 'space' : event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
+        return
+      }
 
       if (selectedZone === 'map' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D'].includes(event.key)) {
         event.preventDefault()
@@ -1071,7 +1577,9 @@ function App() {
     }
 
     const handleKeyUp = (event) => {
-      worldEngineRef.current.keys.delete(event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
+      worldEngineRef.current.keys.delete(event.code === 'Space'
+        ? 'space'
+        : event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
     }
     const clearKeys = () => worldEngineRef.current.keys.clear()
 
@@ -1091,6 +1599,7 @@ function App() {
     const handleEscape = (event) => {
       if (event.key !== 'Escape') return
       if (activeDrawer) setActiveDrawer('')
+      else if (selectedZone === 'boss') finishBossFight(false)
       else if (selectedZone !== 'map' && !isLocked) {
         setSelectedZone('map')
         commitWorldData({ ...worldData, map: 'outside', zone: 'map' })
@@ -1098,7 +1607,7 @@ function App() {
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
-  }, [view, activeDrawer, selectedZone, isLocked, commitWorldData, worldData])
+  }, [view, activeDrawer, selectedZone, isLocked, commitWorldData, worldData, finishBossFight])
 
   function handleAddTask(event) {
     event.preventDefault()
@@ -1129,6 +1638,7 @@ function App() {
 
   function handleStart() {
     if (!activeTask || isLocked || isRunning) return
+    timerExpiredRef.current = false
     setScore(0)
     setWorldScore(0)
     setSecondsLeft(difficultySeconds[difficulty])
@@ -1156,7 +1666,11 @@ function App() {
     setIsLocked(false)
     setSecondsLeft(difficultySeconds[difficulty])
     setScore(0)
-    commitWorldData({ ...worldData, points: worldData.points + worldPointsPerUnlock })
+    commitWorldData({
+      ...worldData,
+      points: worldData.points + worldPointsPerUnlock,
+      closetThreat: Math.max(0, (worldData.closetThreat || 0) - 15),
+    })
   }
 
   async function handleHypeClick() {
@@ -1236,6 +1750,11 @@ function App() {
 
   function handleWorldPointerMove(event) {
     const rect = event.currentTarget.getBoundingClientRect()
+    if (selectedZone === 'boss' && worldEngineRef.current.boss) {
+      worldEngineRef.current.boss.player.x = Math.max(0.08, Math.min(0.92, (event.clientX - rect.left) / rect.width))
+      worldEngineRef.current.boss.player.y = Math.max(0.48, Math.min(0.91, (event.clientY - rect.top) / rect.height))
+      return
+    }
     const position = (event.clientX - rect.left) / rect.width
     const minX = worldMap === 'outside' && selectedZone === 'car' ? 0.18 : 0.06
     const maxX = worldMap === 'outside' && selectedZone === 'car' ? 0.82 : 0.94
@@ -1247,8 +1766,15 @@ function App() {
     const rect = canvas.getBoundingClientRect()
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
-    if (worldMap === 'inside') {
-      if (defenseMode) {
+    if (selectedZone === 'boss' && worldEngineRef.current.boss) {
+      const boss = worldEngineRef.current.boss
+      boss.player.x = Math.max(0.08, Math.min(0.92, x / rect.width))
+      boss.player.y = Math.max(0.48, Math.min(0.91, y / rect.height))
+      boss.fireRequested = true
+      return
+    }
+    if (worldMap === 'inside' && selectedZone !== 'boss') {
+      if (selectedZone === 'map' && (defenseMode || (worldData.closetThreat || 0) >= 70)) {
         const engine = worldEngineRef.current
         const metrics = roomMetrics(rect.width, rect.height)
         const hazardIndex = engine.hazards.findIndex((hazard) => (
@@ -1278,6 +1804,15 @@ function App() {
     const rowIndex = Math.floor(row)
 
     if (worldMap === 'inside') {
+      const companion = worldData.companion || makeDefaultCompanion()
+      if (companion.isHiding && companion.hideRoom === currentRoom && companion.hideSpot) {
+        const hiddenPoint = gridToScreen(companion.hideSpot.col, companion.hideSpot.row, metrics)
+        if (Math.hypot(hiddenPoint.x - x, hiddenPoint.y - y) < Math.min(metrics.tileWidth, metrics.tileHeight) * 0.48) {
+          setWorldInteraction({ id: 'hidden-pet', title: 'A hiding companion', action: 'Your companion is peeking out. Comfort them to earn Bond XP.' })
+          setActiveDrawer('pet-villain')
+          return
+        }
+      }
       const door = HOUSE_ROOMS[currentRoom].doors.find((candidate) => {
         const point = gridToScreen(candidate.col + 0.5, candidate.row + 0.5, metrics)
         return Math.hypot(point.x - x, point.y - y) < Math.min(metrics.tileWidth, metrics.tileHeight) * 0.48
@@ -1460,6 +1995,26 @@ function App() {
     setWorldInteraction(null)
   }
 
+  function comfortHiddenPet() {
+    const companion = worldData.companion || makeDefaultCompanion()
+    if (!companion.isHiding || companion.hideRoom !== currentRoom) {
+      setWorldNotice('Your companion is not hiding in this room right now.')
+      return
+    }
+    const bondXP = companion.bondXP + 25
+    persistCompanion({
+      ...companion,
+      isHiding: false,
+      hideRoom: null,
+      hideSpot: null,
+      bondXP,
+      bondLevel: Math.floor(bondXP / 100) + 1,
+      mood: Math.min(100, companion.mood + 20),
+    })
+    setWorldInteraction(null)
+    setWorldNotice('You found and comforted your companion! +25 Bond XP.')
+  }
+
   function handleWorldInteraction() {
     if (!worldInteraction) return
     if (worldInteraction.id === 'quest-board') {
@@ -1470,15 +2025,10 @@ function App() {
       setWorldNotice('Build mode is on. Choose an item, then tap an empty room tile to place it.')
     } else if (worldInteraction.id === 'pet') {
       setActiveDrawer('pet-villain')
+    } else if (worldInteraction.id === 'hidden-pet') {
+      comfortHiddenPet()
     } else if (worldInteraction.id === 'closet') {
-      const barricades = HOUSE_ROOM_IDS.reduce((count, roomId) => (
-        count + Object.values(worldData.rooms?.[roomId]?.items || {})
-          .filter((item) => itemType(item) === 'Barricade' && (item?.durability ?? BARRICADE_DURABILITY) > 0).length
-      ), 0)
-      const threat = isLocked || barricades >= 3
-        ? 'Low'
-        : isRunning || barricades > 0 ? 'Medium' : 'High'
-      setWorldNotice(`Closet Villain threat: ${threat}. ${barricades} barricade${barricades === 1 ? '' : 's'} guarding the room.`)
+      setActiveDrawer('pet-villain')
     } else if (worldInteraction.id === 'self-care') {
       const morale = Math.min(100, worldData.morale + 5)
       commitWorldData({ ...worldData, morale })
@@ -1532,14 +2082,20 @@ function App() {
   )
 
   if (view === 'world') {
-    const areaName = worldMap === 'inside'
+    const areaName = selectedZone === 'boss'
+      ? 'Boss Showdown · Closet Villain'
+      : worldMap === 'inside'
       ? HOUSE_ROOMS[currentRoom]?.name || 'Living Room'
       : selectedZone === 'map' ? 'Outside · Yard & Street' : selectedZone === 'car' ? 'Driving Minigame' : 'Errand Stop'
     const barricadeCount = HOUSE_ROOM_IDS.reduce((count, roomId) => (
       count + Object.values(worldData.rooms?.[roomId]?.items || {})
         .filter((item) => itemType(item) === 'Barricade' && (item?.durability ?? BARRICADE_DURABILITY) > 0).length
     ), 0)
-    const villainThreat = isLocked || barricadeCount >= 3 ? 'Low' : isRunning || barricadeCount > 0 ? 'Medium' : 'High'
+    const villainThreat = Math.max(0, Math.min(100, worldData.closetThreat || 0))
+    const companion = worldData.companion || makeDefaultCompanion()
+    const followSeconds = companion.followUntil > petClock
+      ? Math.ceil((companion.followUntil - petClock) / 1000)
+      : 0
 
     return (
       <main className="world-shell">
@@ -1584,6 +2140,14 @@ function App() {
           .panel-section { padding:13px 0; border-top:1px solid #edf0f5; }
           .panel-section:first-of-type { margin-top:12px; }
           .panel-section strong { display:block; margin-bottom:5px; color:#34475d; }
+          .pet-roster,.pet-actions { display:flex; flex-wrap:wrap; gap:7px; margin:9px 0; }
+          .pet-actions { display:grid; }
+          .pet-follow-track { height:5px; overflow:hidden; margin:7px 0 11px; border-radius:99px; background:#e9edf3; }
+          .pet-follow-track span { display:block; height:100%; border-radius:inherit; background:#6bb68c; transition:width .25s linear; }
+          .booster-slots { display:grid; gap:7px; margin-top:12px; }
+          .booster-slot { display:grid; grid-template-columns:58px minmax(0,1fr); align-items:center; gap:7px; color:#53647b; font-size:.78rem; font-weight:750; }
+          .boss-panel { width:min(820px,100%); }
+          .boss-controls { color:#53647b; font-size:.8rem; }
           .world-shell .quest-app input,.world-shell .quest-app select { width:100%; min-height:42px; border:1px solid #d5deea; border-radius:10px; padding:8px 11px; background:#fff; color:#223246; font:inherit; }
           .world-shell .field-label { display:block; margin:11px 0 5px; color:#435269; font-size:.8rem; font-weight:750; }
           .world-shell .quest-button { display:inline-flex; min-height:42px; justify-content:center; align-items:center; border:0; border-radius:10px; padding:9px 14px; color:#fff; background:#4268d5; font:inherit; font-weight:800; cursor:pointer; }
@@ -1656,6 +2220,7 @@ function App() {
           </div>
           <span className="hud-points">✨ {points} pts</span>
           {isRunning && <span className="hud-timer">⏱ {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}</span>}
+          {followSeconds > 0 && !companion.isHiding && <span className="hud-timer">🐾 {followSeconds}s</span>}
           <button type="button" className={`hud-button${activeDrawer === 'quests' ? ' active' : ''}`} onClick={() => setActiveDrawer('quests')}>📋 Quests</button>
           {worldMap === 'inside' && (
             <button
@@ -1723,7 +2288,7 @@ function App() {
                 </button>
               ))}
               <input type="color" value={selectedItemColor} aria-label="Choose placed item color" onChange={(event) => setSelectedItemColor(event.target.value)} />
-              <button type="button" className={`dock-defense${defenseMode ? ' selected' : ''}`} onClick={() => { const enabled = !defenseMode; setDefenseMode(enabled); if (enabled) setBuildMode(false); setWorldScore(0) }}>
+              <button type="button" className={`dock-defense${defenseMode ? ' selected' : ''}`} onClick={() => { const enabled = !defenseMode; setDefenseMode(enabled); if (enabled) setBuildMode(false); else spookPet('The survival wave ended and startled your companion. Search the rooms to comfort them.'); setWorldScore(0) }}>
                 {defenseMode ? 'Stop Defense' : '🛡 Test Defense'}
               </button>
             </div>
@@ -1775,21 +2340,109 @@ function App() {
                   <p>Your companion and the closet situation, all in one place.</p>
                   <div className="panel-section">
                     <strong>🐾 Pet Corner</strong>
-                    <p>Morale: {worldData.morale ?? 50}/100. A quick visit can lift your companion’s spirits.</p>
-                    <button type="button" className="quest-button" onClick={() => {
-                      if ((worldData.morale ?? 50) >= 100) {
-                        setWorldNotice('Your companion is already fully cheered up. They’re happy you stopped by!')
-                      } else {
-                        const morale = Math.min(100, (worldData.morale ?? 50) + 10)
-                        commitWorldData({ ...worldData, morale })
-                        setWorldNotice(`Your companion is cheered up! Morale +10 (${morale}/100).`)
-                      }
-                    }}>Cheer up pet</button>
+                    <p><b>{petById[companion.activePetId]?.name || 'Companion'}</b> · Mood {companion.mood}/100 · Bond Lv. {companion.bondLevel} ({companion.bondXP % 100}/100 XP)</p>
+                    <div className="pet-roster" role="group" aria-label="Select companion pet">
+                      {STARTER_PETS.filter((pet) => companion.unlockedPets.includes(pet.id)).map((pet) => (
+                        <button
+                          key={pet.id}
+                          type="button"
+                          className={`hud-button${companion.activePetId === pet.id ? ' active' : ''}`}
+                          aria-pressed={companion.activePetId === pet.id}
+                          onClick={() => persistCompanion({ ...companion, activePetId: pet.id })}
+                        >
+                          {pet.emoji} {pet.name}
+                        </button>
+                      ))}
+                    </div>
+                    <p>{companion.isHiding
+                      ? `Spooked and hiding in the ${HOUSE_ROOMS[companion.hideRoom]?.name || 'house'}. Explore the rooms to find them.`
+                      : followSeconds > 0
+                        ? `Following you · ${followSeconds}s stamina remaining.`
+                        : 'Resting near the Living Room Pet Corner.'}</p>
+                    {followSeconds > 0 && !companion.isHiding && (
+                      <div className="pet-follow-track" role="progressbar" aria-label="Pet follow stamina" aria-valuemin="0" aria-valuemax="75" aria-valuenow={followSeconds}>
+                        <span style={{ width: `${followSeconds / 75 * 100}%` }} />
+                      </div>
+                    )}
+                    <div className="pet-actions">
+                      <button
+                        type="button"
+                        className="quest-button"
+                        disabled={companion.isHiding}
+                        onClick={() => {
+                          const now = Date.now()
+                          persistCompanion({
+                            ...companion,
+                            mood: Math.min(100, companion.mood + 15),
+                            buff: 'boss-attack',
+                            buffUntil: now + PET_BUFF_DURATION_MS,
+                          })
+                          setWorldNotice('Pet Hype active for 5 minutes: +25% Boss Attack.')
+                        }}
+                      >🍖 Feed / Hype · +25% Boss Attack</button>
+                      <button
+                        type="button"
+                        className="quest-button"
+                        disabled={companion.isHiding}
+                        onClick={() => {
+                          const now = Date.now()
+                          persistCompanion({
+                            ...companion,
+                            mood: Math.min(100, companion.mood + 15),
+                            buff: 'auto-repair',
+                            buffUntil: now + PET_BUFF_DURATION_MS,
+                            nextRepairAt: now + 10_000,
+                          })
+                          setWorldNotice('Auto-Repair active for 5 minutes: your pet repairs damaged barricades over time.')
+                        }}
+                      >🛠 Feed / Hype · Auto-Repair</button>
+                      <button
+                        type="button"
+                        className="quest-button"
+                        disabled={companion.isHiding}
+                        onClick={() => {
+                          const now = Date.now()
+                          persistCompanion({ ...companion, followUntil: now + FOLLOW_DURATION_MS })
+                          setWorldNotice('Your companion will follow you through the house for 75 seconds.')
+                        }}
+                      >🐾 Follow Me · 75 seconds</button>
+                      {worldInteraction?.id === 'hidden-pet' && (
+                        <button type="button" className="quest-button unlock-button" onClick={comfortHiddenPet}>Comfort Companion · +25 Bond XP</button>
+                      )}
+                    </div>
+                    {companion.buff && companion.buffUntil > petClock && (
+                      <p className="world-notice">Active buff: {companion.buff === 'boss-attack' ? '+25% Boss Attack' : 'Auto-Repair Barricades'} · {Math.ceil((companion.buffUntil - petClock) / 60_000)} min remaining</p>
+                    )}
                   </div>
                   <div className="panel-section">
                     <strong>🚪 Closet Villain</strong>
-                    <p>Current threat: <b>{villainThreat}</b>. {barricadeCount} active barricade{barricadeCount === 1 ? '' : 's'} across your house.</p>
-                    <button type="button" className="quest-button" onClick={() => setWorldNotice(`Closet Villain threat: ${villainThreat}. ${barricadeCount} barricades guarding the house.`)}>Inspect status</button>
+                    <p>Closet Threat: <b>{villainThreat}%</b>. {barricadeCount} active barricade{barricadeCount === 1 ? '' : 's'} across your house. A timer lapse raises threat by 10%, and each 15 seconds left overdue adds 10%; unlocking a completed chunk lowers it by 15%.</p>
+                    {villainThreat >= 70 && <p className="world-notice">Shadow wisps are testing your barricades. Clear them in the Bedroom or start a defense test.</p>}
+                    <button type="button" className="quest-button" onClick={() => setWorldNotice(`Closet Villain threat: ${villainThreat}%. ${barricadeCount} active barricades are guarding the house.`)}>Inspect status</button>
+                    <div className="booster-slots" aria-label="Boss booster slots">
+                      <strong>Booster Slots</strong>
+                      {(worldData.boosterSlots || [null, null, null]).map((slot, index) => (
+                        <label key={`booster-${index}`} className="booster-slot">
+                          Slot {index + 1}
+                          <select
+                            aria-label={`Boss booster slot ${index + 1}`}
+                            value={slot || ''}
+                            onChange={(event) => {
+                              const boosterSlots = [...(worldData.boosterSlots || [null, null, null])]
+                              boosterSlots[index] = event.target.value || null
+                              commitWorldData({ ...worldData, boosterSlots })
+                            }}
+                          >
+                            <option value="">Empty</option>
+                            <option value="focus-spark">Focus Spark · +5 attack</option>
+                            <option value="calm-shield">Calm Shield · +20 HP</option>
+                            <option value="pet-treat">Pet Treat · +4 pet attack</option>
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                    <button type="button" className="quest-button unlock-button" style={{ marginTop:10 }} onClick={launchBossFight}>⚔️ Confront Closet Villain (Boss Fight)</button>
+                    {(worldData.victoryBadges || []).length > 0 && <p className="world-notice">Victory Badges: {(worldData.victoryBadges || []).join(' · ')}</p>}
                   </div>
                   <div className="panel-section">
                     <strong>✨ Hype Lounge</strong>
@@ -1813,7 +2466,29 @@ function App() {
           </div>
         )}
 
-        {selectedZone !== 'map' && (
+        {selectedZone === 'boss' && (
+          <div className="world-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) finishBossFight(false) }}>
+            <section className="world-panel boss-panel" role="dialog" aria-modal="true" aria-labelledby="boss-heading">
+              <button type="button" className="panel-close" aria-label="Retreat from boss fight" onClick={() => finishBossFight(false)}>×</button>
+              <h2 id="boss-heading">⚔️ Closet Villain · Boss Showdown</h2>
+              <p>Move with WASD / arrows, hold Space to fire, or steer and fire with touch. Bedroom barricades absorb incoming shots.</p>
+              <canvas
+                ref={worldCanvasRef}
+                className="world-modal-canvas"
+                tabIndex={0}
+                onPointerMove={handleWorldPointerMove}
+                onPointerDown={handleWorldPointerDown}
+                aria-label="Boss Showdown. Move and fire at the Closet Villain while dodging projectiles."
+                role="img"
+              >Your browser does not support HTML5 Canvas.</canvas>
+              <p className="boss-controls">Pet assist: {companion.isHiding ? 'Your pet is hiding and cannot fight.' : `${petById[companion.activePetId]?.name || 'Companion'} attacks alongside you.`}</p>
+              <p className="boss-controls">Boosters equipped: {(worldData.boosterSlots || []).filter(Boolean).join(', ') || 'none'} · Retreat or press Esc to leave.</p>
+              <button type="button" className="quest-button" onClick={() => { if (worldEngineRef.current.boss) worldEngineRef.current.boss.fireRequested = true }}>Tap to Fire</button>
+            </section>
+          </div>
+        )}
+
+        {selectedZone !== 'map' && selectedZone !== 'boss' && (
           <div className="world-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) returnToWorldMap() }}>
             <section className="world-panel" role="dialog" aria-modal="true" aria-labelledby="zone-panel-heading">
               <button type="button" className="panel-close" aria-label="Back to world map" onClick={returnToWorldMap}>×</button>
@@ -2225,6 +2900,7 @@ function App() {
                       const enabled = !defenseMode
                       setDefenseMode(enabled)
                       if (enabled) setBuildMode(false)
+                      else spookPet('The survival wave ended and startled your companion. Search the rooms to comfort them.')
                       setWorldScore(0)
                       setWorldNotice('')
                     }}
