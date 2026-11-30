@@ -14,24 +14,41 @@ export const OUTSIDE_SPOTS = [
 ]
 
 export function isometricMetrics(width, height) {
-  const tileWidth = Math.min(92, ((width - 32) * 2) / (ROOM_GRID.columns + ROOM_GRID.rows))
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 320
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
+  const tileWidth = Math.max(1, Math.min(92, ((safeWidth - 32) * 2) / (ROOM_GRID.columns + ROOM_GRID.rows)))
   const tileHeight = tileWidth * 0.52
   return {
     tileWidth,
     tileHeight,
-    originX: width / 2,
-    originY: height * 0.29,
+    originX: safeWidth / 2,
+    originY: safeHeight * 0.29,
   }
 }
 
 export function gridToScreen(col, row, metrics) {
+  const safeMetrics = metrics || isometricMetrics(320, 300)
+  const safeCol = Number.isFinite(col) ? col : 0
+  const safeRow = Number.isFinite(row) ? row : 0
   return {
-    x: metrics.originX + (col - row) * metrics.tileWidth / 2,
-    y: metrics.originY + (col + row) * metrics.tileHeight / 2,
+    x: safeMetrics.originX + (safeCol - safeRow) * safeMetrics.tileWidth / 2,
+    y: safeMetrics.originY + (safeCol + safeRow) * safeMetrics.tileHeight / 2,
   }
 }
 
 export function findWalkPath(start, goal, blocked) {
+  if (
+    !start || !goal
+    || !Number.isInteger(start.col) || !Number.isInteger(start.row)
+    || !Number.isInteger(goal.col) || !Number.isInteger(goal.row)
+    || typeof blocked !== 'function'
+  ) return []
+  if (
+    start.col < 0 || start.col >= ROOM_GRID.columns || start.row < 0 || start.row >= ROOM_GRID.rows
+    || goal.col < 0 || goal.col >= ROOM_GRID.columns || goal.row < 0 || goal.row >= ROOM_GRID.rows
+    || blocked(goal.col, goal.row)
+  ) return []
+
   const startKey = `${start.col}:${start.row}`
   const goalKey = `${goal.col}:${goal.row}`
   const queue = [{ ...start }]

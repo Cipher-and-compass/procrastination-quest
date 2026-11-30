@@ -31,6 +31,39 @@ const initialTasks = [
 const worldSaveKey = 'procrastination-quest-world'
 const tasksSaveKey = 'procrastination-quest-tasks'
 const worldPointsPerUnlock = 25
+const emptyRoomItems = Object.freeze({})
+
+function roundedRectPath(context, x, y, width, height, radius) {
+  const safeRadius = Math.min(Math.max(0, radius), Math.abs(width) / 2, Math.abs(height) / 2)
+  context.beginPath()
+  if (typeof context.roundRect === 'function') {
+    context.roundRect(x, y, width, height, safeRadius)
+    return
+  }
+  if (typeof context.arcTo !== 'function') {
+    context.rect(x, y, width, height)
+    return
+  }
+  context.moveTo(x + safeRadius, y)
+  context.arcTo(x + width, y, x + width, y + height, safeRadius)
+  context.arcTo(x + width, y + height, x, y + height, safeRadius)
+  context.arcTo(x, y + height, x, y, safeRadius)
+  context.arcTo(x, y, x + width, y, safeRadius)
+  context.closePath()
+}
+
+function ellipsePath(context, x, y, radiusX, radiusY) {
+  context.beginPath()
+  if (typeof context.ellipse === 'function') {
+    context.ellipse(x, y, radiusX, radiusY, 0, 0, Math.PI * 2)
+    return
+  }
+  context.save()
+  context.translate(x, y)
+  context.scale(radiusX, radiusY)
+  context.arc(0, 0, 1, 0, Math.PI * 2)
+  context.restore()
+}
 
 function readWorldSave() {
   try {
@@ -141,8 +174,12 @@ function App() {
 
   const activeTask = tasks.find((task) => task.id === activeTaskId)
   const mode = activeTask?.category === 'outside' ? 'outside' : 'inside'
-  const points = worldData.points
-  const roomItems = worldData.items
+  const points = Number.isFinite(worldData?.points) ? Math.max(0, worldData.points) : 0
+  const roomItems = worldData?.items
+    && typeof worldData.items === 'object'
+    && !Array.isArray(worldData.items)
+    ? worldData.items
+    : emptyRoomItems
 
   const commitWorldData = useCallback((nextData) => {
     setWorldData(nextData)
@@ -335,8 +372,7 @@ function App() {
       })
 
       context.fillStyle = mode === 'outside' ? '#38566b' : '#50606a'
-      context.beginPath()
-      context.roundRect(playerLeft, playerY, playerWidth, playerHeight, 7)
+      roundedRectPath(context, playerLeft, playerY, playerWidth, playerHeight, 7)
       context.fill()
       context.fillStyle = '#fff'
       context.font = '12px system-ui'
@@ -458,8 +494,7 @@ function App() {
       if (inside) {
         const door = gridToScreen(2.5, roomGrid.rows, metrics)
         context.fillStyle = '#f6e8ca'
-        context.beginPath()
-        context.roundRect(door.x - 19, door.y - 5, 38, 13, 3)
+        roundedRectPath(context, door.x - 19, door.y - 5, 38, 13, 3)
         context.fill()
         context.fillStyle = '#865d3e'
         context.fillRect(door.x - 10, door.y - 4, 20, 7)
@@ -492,12 +527,10 @@ function App() {
         const point = gridToScreen(object.col, object.row, metrics)
         if (object.type === 'player') {
           context.fillStyle = 'rgba(35, 48, 47, .2)'
-          context.beginPath()
-          context.ellipse(point.x, point.y + 4, 12, 5, 0, 0, Math.PI * 2)
+          ellipsePath(context, point.x, point.y + 4, 12, 5)
           context.fill()
           context.fillStyle = '#4268d5'
-          context.beginPath()
-          context.roundRect(point.x - 8, point.y - 23, 16, 23, 6)
+          roundedRectPath(context, point.x - 8, point.y - 23, 16, 23, 6)
           context.fill()
           context.fillStyle = '#f0bd91'
           context.beginPath()
@@ -516,12 +549,10 @@ function App() {
             drawDiamond(point.x, point.y, '#d58c78', '#f4cbb4')
           } else if (item === 'Desk') {
             context.fillStyle = '#6d4d37'
-            context.beginPath()
-            context.ellipse(point.x, point.y - 9, metrics.tileWidth * 0.19, 8, 0, 0, Math.PI * 2)
+            ellipsePath(context, point.x, point.y - 9, metrics.tileWidth * 0.19, 8)
             context.fill()
             context.fillStyle = '#a7774d'
-            context.beginPath()
-            context.ellipse(point.x, point.y - 13, metrics.tileWidth * 0.19, 8, 0, 0, Math.PI * 2)
+            ellipsePath(context, point.x, point.y - 13, metrics.tileWidth * 0.19, 8)
             context.fill()
           } else if (item === 'Plant') {
             context.fillStyle = '#bd7650'
@@ -552,8 +583,7 @@ function App() {
         const { spot } = object
         const isActive = engine.activeSpot === spot.id
         context.fillStyle = isActive ? '#fff1aa' : 'rgba(255,255,255,.86)'
-        context.beginPath()
-        context.ellipse(point.x, point.y - 7, 17, 7, 0, 0, Math.PI * 2)
+        ellipsePath(context, point.x, point.y - 7, 17, 7)
         context.fill()
         context.font = '19px system-ui'
         context.textAlign = 'center'
@@ -661,8 +691,7 @@ function App() {
         context.fillText(thing.label, thing.x * width, thing.y)
       })
       context.fillStyle = isDriving ? '#4d9dd1' : '#455b6a'
-      context.beginPath()
-      context.roundRect(playerLeft, playerY, playerWidth, playerHeight, 9)
+      roundedRectPath(context, playerLeft, playerY, playerWidth, playerHeight, 9)
       context.fill()
       context.fillStyle = '#fff'
       context.font = '18px system-ui'
@@ -675,6 +704,10 @@ function App() {
       const rect = canvas.getBoundingClientRect()
       const width = rect.width
       const height = rect.height
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        if (animateDefense || animateWorld || animateMinigame) frameId = window.requestAnimationFrame(draw)
+        return
+      }
       const pixelRatio = window.devicePixelRatio || 1
       const pixelWidth = Math.round(width * pixelRatio)
       const pixelHeight = Math.round(height * pixelRatio)
@@ -721,7 +754,7 @@ function App() {
         const speed = 2.8 * elapsed
         const isBlocked = (col, row) => {
           if (col < 0.5 || col > roomGrid.columns - 0.5 || row < 0.5 || row > roomGrid.rows - 0.5) return true
-          if (!inside) return false
+          if (worldMap !== 'inside') return false
           const item = roomItems[`${Math.floor(col)}:${Math.floor(row)}`]
           return item === 'Desk' || item === 'Barricade'
         }
