@@ -6,9 +6,12 @@ import {
   gridToScreen,
   HOUSE_ROOM_IDS,
   HOUSE_ROOMS,
+  getRoomPetHidingSpot,
+  isBuiltInFurnitureTile,
   OUTSIDE_SPOTS as outsideSpots,
   OUTSIDE_GRID as outsideGrid,
   ROOM_GRID as roomGrid,
+  ROOM_FURNITURE,
   ROOM_ITEM_COSTS as roomItemCosts,
   ROOM_ITEM_NAMES as roomItemNames,
   STARTER_PETS,
@@ -127,7 +130,7 @@ function isRoomDoorTile(roomId, col, row) {
   return HOUSE_ROOMS[roomId]?.doors.some((door) => door.col === col && door.row === row) || false
 }
 
-function normalizeRoomItems(source) {
+function normalizeRoomItems(source, roomId) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
   return Object.fromEntries(Object.entries(source).flatMap(([key, raw]) => {
     const coordinates = key.split(':')
@@ -138,6 +141,7 @@ function normalizeRoomItems(source) {
       !roomItemNames.includes(type)
       || !Number.isInteger(col) || col < 0 || col >= roomGrid.columns
       || !Number.isInteger(row) || row < 0 || row >= roomGrid.rows
+      || isBuiltInFurnitureTile(roomId, col, row)
     ) return []
     return [[key, {
       type,
@@ -182,11 +186,11 @@ function readWorldSave() {
       HOUSE_ROOM_IDS.forEach((id) => {
         rooms[id] = {
           ...rooms[id],
-          items: normalizeRoomItems(parsed.rooms[id]?.items),
+          items: normalizeRoomItems(parsed.rooms[id]?.items, id),
         }
       })
     } else {
-      rooms.living.items = normalizeRoomItems(parsed.items)
+      rooms.living.items = normalizeRoomItems(parsed.items, 'living')
     }
     return {
       points: parsed.points,
@@ -350,24 +354,11 @@ function App() {
     let companion = currentWorldData.companion || makeDefaultCompanion()
     if (closetThreat >= 75 && !companion.isHiding) {
       const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
-      const room = HOUSE_ROOMS[hideRoom]
-      let hideSpot = { col: 1.5, row: 1.5 }
-      for (let attempt = 0; attempt < 30; attempt += 1) {
-        const col = 1 + Math.floor(Math.random() * (roomGrid.columns - 2))
-        const row = 1 + Math.floor(Math.random() * (roomGrid.rows - 2))
-        const reserved = room.doors.some((door) => door.col === col && door.row === row)
-          || room.spots.some((spot) => spot.col === col && spot.row === row)
-        const item = currentWorldData.rooms?.[hideRoom]?.items?.[`${col}:${row}`]
-        if (!reserved && !isBlockingItem(item)) {
-          hideSpot = { col: col + 0.5, row: row + 0.5 }
-          break
-        }
-      }
       companion = {
         ...companion,
         isHiding: true,
         hideRoom,
-        hideSpot,
+        hideSpot: getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items),
         followUntil: 0,
       }
       setWorldNotice('The closet threat spooked your companion. Search the rooms to comfort them.')
@@ -380,19 +371,7 @@ function App() {
     const companion = currentWorldData.companion || makeDefaultCompanion()
     if (companion.isHiding) return
     const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
-    const room = HOUSE_ROOMS[hideRoom]
-    let hideSpot = { col: 1.5, row: 1.5 }
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      const col = 1 + Math.floor(Math.random() * (roomGrid.columns - 2))
-      const row = 1 + Math.floor(Math.random() * (roomGrid.rows - 2))
-      const reserved = room.doors.some((door) => door.col === col && door.row === row)
-        || room.spots.some((spot) => spot.col === col && spot.row === row)
-      const item = currentWorldData.rooms?.[hideRoom]?.items?.[`${col}:${row}`]
-      if (!reserved && !isBlockingItem(item)) {
-        hideSpot = { col: col + 0.5, row: row + 0.5 }
-        break
-      }
-    }
+    const hideSpot = getRoomPetHidingSpot(hideRoom, currentWorldData.rooms?.[hideRoom]?.items)
     persistCompanion({ ...companion, isHiding: true, hideRoom, hideSpot, followUntil: 0 })
     setWorldNotice(message)
   }, [persistCompanion])
@@ -441,12 +420,10 @@ function App() {
       followUntil: 0,
     }
     if (!nextCompanion.isHiding) {
+      const hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
       nextCompanion.isHiding = true
-      nextCompanion.hideRoom = HOUSE_ROOM_IDS[Math.floor(Math.random() * HOUSE_ROOM_IDS.length)]
-      nextCompanion.hideSpot = {
-        col: 1.5 + Math.floor(Math.random() * (roomGrid.columns - 2)),
-        row: 1.5 + Math.floor(Math.random() * (roomGrid.rows - 2)),
-      }
+      nextCompanion.hideRoom = hideRoom
+      nextCompanion.hideSpot = getRoomPetHidingSpot(hideRoom, worldData.rooms?.[hideRoom]?.items)
     }
     const badge = `Closet Villain · ${new Date().toLocaleDateString()}`
     commitWorldData({
@@ -811,6 +788,47 @@ function App() {
         context.lineWidth = 1
         context.strokeRect(x - metrics.tileWidth / 2, y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
       }
+      const drawRoomRug = (col, row, columns, rows, base, trim, pattern) => {
+        const x = metrics.originX + col * metrics.tileWidth
+        const y = metrics.originY + row * metrics.tileHeight
+        const width = columns * metrics.tileWidth
+        const height = rows * metrics.tileHeight
+        context.fillStyle = 'rgba(47,39,34,.16)'
+        roundedRectPath(context, x + 3, y + 4, width, height, 7)
+        context.fill()
+        context.fillStyle = base
+        roundedRectPath(context, x + 2, y + 1, width - 4, height - 4, 7)
+        context.fill()
+        context.strokeStyle = trim
+        context.lineWidth = Math.max(1.5, metrics.tileWidth * 0.035)
+        context.stroke()
+        context.strokeStyle = `${trim}99`
+        context.lineWidth = 1
+        context.strokeRect(x + 8, y + 7, width - 16, height - 16)
+        if (pattern === 'braid') {
+          for (let offset = -height; offset < width; offset += 10) {
+            context.beginPath()
+            context.moveTo(x + Math.max(6, offset), y + Math.max(6, -offset))
+            context.lineTo(x + Math.min(width - 6, offset + height * 0.45), y + Math.min(height - 6, height + offset * 0.25))
+            context.stroke()
+          }
+        } else {
+          context.beginPath()
+          context.moveTo(x + width / 2, y + 10)
+          context.lineTo(x + width / 2, y + height - 10)
+          context.moveTo(x + 10, y + height / 2)
+          context.lineTo(x + width - 10, y + height / 2)
+          context.stroke()
+          for (let i = 0; i < 4; i += 1) {
+            const cx = x + width * (0.25 + (i % 2) * 0.5)
+            const cy = y + height * (0.25 + Math.floor(i / 2) * 0.5)
+            context.beginPath()
+            context.arc(cx, cy, Math.min(metrics.tileWidth, metrics.tileHeight) * 0.055, 0, Math.PI * 2)
+            context.fillStyle = trim
+            context.fill()
+          }
+        }
+      }
 
       const roomWidth = grid.columns * metrics.tileWidth
       const roomHeight = grid.rows * metrics.tileHeight
@@ -837,11 +855,64 @@ function App() {
         for (let col = 0; col < grid.columns; col += 1) {
           const point = gridToScreen(col + 0.5, row + 0.5, metrics)
           const isRoad = !inside && row === 2
-          const base = inside
-            ? room.floor[(col + row) % 2]
-            : isRoad ? '#849096' : (col + row) % 2 === 0 ? '#b9d8ae' : '#afd0a5'
+          let base = isRoad ? '#849096' : (col + row) % 2 === 0 ? '#b9d8ae' : '#afd0a5'
+          if (inside) {
+            if (currentRoom === 'bathroom' || currentRoom === 'kitchen') {
+              base = room.floor[(col + row) % 2]
+            } else if (currentRoom === 'bedroom') {
+              base = (col + row) % 3 === 0 ? room.floor[1] : room.floor[0]
+            } else {
+              base = row % 2 === 0 ? room.floor[0] : room.floor[1]
+            }
+          }
           drawFloorTile(point.x, point.y, base)
         }
+      }
+      if (inside && currentRoom === 'living') {
+        context.strokeStyle = 'rgba(108,70,42,.22)'
+        context.lineWidth = 1
+        for (let row = 1; row < roomGrid.rows; row += 1) {
+          const y = metrics.originY + row * metrics.tileHeight
+          context.beginPath()
+          context.moveTo(metrics.originX, y)
+          context.lineTo(metrics.originX + roomWidth, y)
+          context.stroke()
+          const seam = row % 2 ? 1 : 0
+          for (let col = seam; col < roomGrid.columns; col += 2) {
+            const x = metrics.originX + col * metrics.tileWidth
+            context.beginPath()
+            context.moveTo(x, y - metrics.tileHeight)
+            context.lineTo(x, y)
+            context.stroke()
+          }
+        }
+        drawRoomRug(5, 5, 4, 3, '#9d4c43', '#e3b976', 'pattern')
+      } else if (inside && currentRoom === 'bedroom') {
+        context.fillStyle = 'rgba(112,91,117,.15)'
+        for (let row = 0; row < roomGrid.rows; row += 1) {
+          for (let col = 0; col < roomGrid.columns; col += 1) {
+            const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+            for (let dot = 0; dot < 4; dot += 1) {
+              const dx = ((col * 7 + row * 3 + dot * 5) % 9) / 10
+              const dy = ((row * 5 + col * 2 + dot * 3) % 9) / 10
+              context.fillRect(point.x - metrics.tileWidth * 0.42 + dx * metrics.tileWidth, point.y - metrics.tileHeight * 0.42 + dy * metrics.tileHeight, 1, 1)
+            }
+          }
+        }
+        drawRoomRug(9, 6, 2, 2, '#8774a4', '#d8c4a0', 'braid')
+      } else if (inside && currentRoom === 'bathroom') {
+        drawRoomRug(5, 6, 3, 2, '#85b9bd', '#f4f4e9', 'braid')
+      } else if (inside && currentRoom === 'kitchen') {
+        context.strokeStyle = 'rgba(129,99,62,.24)'
+        context.lineWidth = 1
+        for (let row = 1; row < roomGrid.rows; row += 1) {
+          const y = metrics.originY + row * metrics.tileHeight
+          context.beginPath()
+          context.moveTo(metrics.originX, y)
+          context.lineTo(metrics.originX + roomWidth, y)
+          context.stroke()
+        }
+        drawRoomRug(5, 4, 6, 1, '#bb744c', '#f0d7b4', 'pattern')
       }
       context.lineWidth = 2
       context.strokeStyle = inside ? room.wall : '#66835e'
@@ -854,10 +925,23 @@ function App() {
         context.fillRect(metrics.originX, metrics.originY, 2, roomHeight)
         context.fillRect(metrics.originX + roomWidth - 2, metrics.originY, 2, roomHeight)
         context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, 2)
+        context.fillStyle = room.wallLight
+        context.fillRect(metrics.originX + 8, metrics.originY + roomHeight - 6, roomWidth - 16, 4)
+        context.fillStyle = 'rgba(255,255,255,.36)'
+        context.fillRect(metrics.originX + 8, metrics.originY + roomHeight - 8, roomWidth - 16, 2)
       }
 
       const depthObjects = []
       if (inside) {
+        ROOM_FURNITURE[currentRoom].forEach((prop) => {
+          depthObjects.push({
+            type: 'furniture',
+            prop,
+            col: prop.col + prop.columns / 2,
+            row: prop.row + prop.rows,
+            depth: prop.col + prop.row + prop.columns + prop.rows,
+          })
+        })
         Object.entries(roomItems || {}).forEach(([key, item]) => {
           const [col, row] = key.split(':').map(Number)
           if (!Number.isInteger(col) || !Number.isInteger(row)) return
@@ -983,6 +1067,264 @@ function App() {
           return
         }
 
+        if (object.type === 'furniture') {
+          const { prop } = object
+          const left = metrics.originX + prop.col * metrics.tileWidth
+          const top = metrics.originY + prop.row * metrics.tileHeight
+          const width = prop.columns * metrics.tileWidth
+          const height = prop.rows * metrics.tileHeight
+          const unit = Math.min(metrics.tileWidth, metrics.tileHeight)
+          const box = (x, y, w, h, topColor, frontColor, edge = '#55483e') => {
+            context.fillStyle = 'rgba(36,31,34,.2)'
+            ellipsePath(context, x + w / 2, y + h + 3, w * 0.53, Math.max(3, h * 0.12))
+            context.fill()
+            context.fillStyle = frontColor
+            context.fillRect(x + w * 0.06, y + h * 0.52, w * 0.88, h * 0.4)
+            context.fillStyle = 'rgba(0,0,0,.12)'
+            context.fillRect(x + w * 0.06, y + h * 0.52, w * 0.88, h * 0.08)
+            context.fillStyle = topColor
+            roundedRectPath(context, x, y + h * 0.28, w, h * 0.34, Math.max(3, unit * 0.09))
+            context.fill()
+            context.strokeStyle = edge
+            context.lineWidth = 1.2
+            context.stroke()
+            context.fillStyle = 'rgba(255,255,255,.28)'
+            context.fillRect(x + w * 0.08, y + h * 0.31, w * 0.76, Math.max(1, h * 0.04))
+          }
+          const drawPlant = () => {
+            const cx = left + width * 0.5
+            const baseY = top + height * 0.88
+            context.fillStyle = 'rgba(36,31,34,.18)'
+            ellipsePath(context, cx, baseY + 2, unit * 0.34, unit * 0.1)
+            context.fill()
+            context.fillStyle = '#b86c4e'
+            context.fillRect(cx - unit * 0.2, baseY - unit * 0.35, unit * 0.4, unit * 0.34)
+            context.fillStyle = '#e2a982'
+            context.fillRect(cx - unit * 0.2, baseY - unit * 0.35, unit * 0.4, unit * 0.06)
+            context.fillStyle = '#397e4d'
+            for (const [dx, dy, radius] of [[0, -0.65, 0.25], [-0.2, -0.51, 0.2], [0.2, -0.49, 0.21], [0, -0.88, 0.18]]) {
+              context.beginPath()
+              context.arc(cx + unit * dx, baseY + unit * dy, unit * radius, 0, Math.PI * 2)
+              context.fill()
+            }
+            context.strokeStyle = 'rgba(224,245,197,.8)'
+            context.beginPath()
+            context.moveTo(cx, baseY - unit * 0.43)
+            context.lineTo(cx, baseY - unit * 0.9)
+            context.stroke()
+          }
+          switch (prop.kind) {
+            case 'couch': {
+              box(left + width * 0.04, top + height * 0.08, width * 0.92, height * 0.84, '#597f79', '#3e655f', '#31534f')
+              context.fillStyle = '#73958e'
+              roundedRectPath(context, left + width * 0.12, top + height * 0.12, width * 0.76, height * 0.34, unit * 0.16)
+              context.fill()
+              for (let cushion = 0; cushion < 3; cushion += 1) {
+                const cushionX = left + width * (0.13 + cushion * 0.25)
+                context.fillStyle = cushion === 1 ? '#e6b987' : '#f0d7b5'
+                roundedRectPath(context, cushionX, top + height * 0.5, width * 0.22, height * 0.27, unit * 0.12)
+                context.fill()
+                context.strokeStyle = 'rgba(70,65,57,.25)'
+                context.stroke()
+              }
+              context.fillStyle = '#31534f'
+              context.fillRect(left + width * 0.02, top + height * 0.23, width * 0.12, height * 0.58)
+              context.fillRect(left + width * 0.86, top + height * 0.23, width * 0.12, height * 0.58)
+              break
+            }
+            case 'coffee-table':
+              box(left + width * 0.08, top + height * 0.08, width * 0.84, height * 0.82, '#a87348', '#775032')
+              context.fillStyle = '#d7aa74'
+              roundedRectPath(context, left + width * 0.24, top + height * 0.4, width * 0.52, height * 0.18, unit * 0.08)
+              context.fill()
+              context.strokeStyle = '#69482f'
+              context.stroke()
+              context.fillStyle = '#7d423a'
+              context.fillRect(left + width * 0.47, top + height * 0.44, width * 0.06, height * 0.1)
+              break
+            case 'plant':
+              drawPlant()
+              break
+            case 'lamp': {
+              const cx = left + width * 0.5
+              context.fillStyle = 'rgba(36,31,34,.18)'
+              ellipsePath(context, cx, top + height * 0.9, unit * 0.34, unit * 0.1)
+              context.fill()
+              context.fillStyle = '#8b7861'
+              context.fillRect(cx - unit * 0.05, top + height * 0.32, unit * 0.1, height * 0.5)
+              context.fillStyle = '#d5b879'
+              context.beginPath()
+              context.moveTo(cx - unit * 0.32, top + height * 0.42)
+              context.lineTo(cx - unit * 0.2, top + height * 0.08)
+              context.lineTo(cx + unit * 0.2, top + height * 0.08)
+              context.lineTo(cx + unit * 0.32, top + height * 0.42)
+              context.closePath()
+              context.fill()
+              context.strokeStyle = '#9b7c4c'
+              context.stroke()
+              break
+            }
+            case 'bed': {
+              box(left + width * 0.04, top + height * 0.08, width * 0.92, height * 0.86, '#785541', '#563f36')
+              context.fillStyle = '#5c4337'
+              roundedRectPath(context, left + width * 0.08, top + height * 0.08, width * 0.84, height * 0.2, unit * 0.08)
+              context.fill()
+              context.fillStyle = '#fff6e8'
+              roundedRectPath(context, left + width * 0.13, top + height * 0.31, width * 0.31, height * 0.22, unit * 0.1)
+              context.fill()
+              roundedRectPath(context, left + width * 0.56, top + height * 0.31, width * 0.31, height * 0.22, unit * 0.1)
+              context.fill()
+              context.fillStyle = '#7786a6'
+              roundedRectPath(context, left + width * 0.1, top + height * 0.49, width * 0.8, height * 0.31, unit * 0.12)
+              context.fill()
+              context.strokeStyle = 'rgba(255,255,255,.5)'
+              context.beginPath()
+              context.moveTo(left + width * 0.12, top + height * 0.54)
+              context.lineTo(left + width * 0.88, top + height * 0.54)
+              context.stroke()
+              break
+            }
+            case 'nightstand':
+              box(left + width * 0.12, top + height * 0.18, width * 0.76, height * 0.72, '#9a704f', '#765338')
+              context.fillStyle = '#e9c78e'
+              context.fillRect(left + width * 0.28, top + height * 0.48, width * 0.44, height * 0.06)
+              context.fillStyle = '#d5b879'
+              context.beginPath()
+              context.arc(left + width * 0.5, top + height * 0.25, unit * 0.16, Math.PI, 0)
+              context.lineTo(left + width * 0.5 + unit * 0.16, top + height * 0.39)
+              context.lineTo(left + width * 0.5 - unit * 0.16, top + height * 0.39)
+              context.closePath()
+              context.fill()
+              break
+            case 'bookshelf':
+              box(left + width * 0.04, top + height * 0.04, width * 0.92, height * 0.92, '#76523c', '#513d34')
+              for (let shelf = 0; shelf < 3; shelf += 1) {
+                const sy = top + height * (0.3 + shelf * 0.2)
+                context.fillStyle = '#d2ad7c'
+                context.fillRect(left + width * 0.12, sy, width * 0.76, Math.max(2, unit * 0.045))
+                for (let book = 0; book < 4; book += 1) {
+                  context.fillStyle = ['#b9564c', '#557b8b', '#c69a54', '#6b805c'][(book + shelf) % 4]
+                  context.fillRect(left + width * (0.16 + book * 0.17), sy - height * 0.15, width * 0.12, height * 0.14)
+                }
+              }
+              break
+            case 'bathtub': {
+              context.fillStyle = 'rgba(36,31,34,.18)'
+              ellipsePath(context, left + width * 0.52, top + height * 0.88, width * 0.5, height * 0.15)
+              context.fill()
+              context.fillStyle = '#7faab0'
+              roundedRectPath(context, left + width * 0.04, top + height * 0.22, width * 0.92, height * 0.7, unit * 0.25)
+              context.fill()
+              context.fillStyle = '#f5fbfb'
+              roundedRectPath(context, left + width * 0.11, top + height * 0.15, width * 0.78, height * 0.56, unit * 0.22)
+              context.fill()
+              context.fillStyle = '#b9e2e4'
+              roundedRectPath(context, left + width * 0.2, top + height * 0.23, width * 0.6, height * 0.38, unit * 0.18)
+              context.fill()
+              context.strokeStyle = 'rgba(255,255,255,.85)'
+              context.beginPath()
+              context.moveTo(left + width * 0.2, top + height * 0.27)
+              context.lineTo(left + width * 0.78, top + height * 0.27)
+              context.stroke()
+              break
+            }
+            case 'vanity':
+              box(left + width * 0.05, top + height * 0.2, width * 0.9, height * 0.72, '#8e9da0', '#66797c')
+              context.fillStyle = '#d6e5e5'
+              roundedRectPath(context, left + width * 0.16, top + height * 0.2, width * 0.68, height * 0.28, unit * 0.08)
+              context.fill()
+              context.strokeStyle = '#5f7c80'
+              context.stroke()
+              context.fillStyle = '#f6ffff'
+              ellipsePath(context, left + width * 0.5, top + height * 0.31, width * 0.16, height * 0.06)
+              context.fill()
+              context.strokeStyle = '#94adb0'
+              context.stroke()
+              break
+            case 'towel-rack':
+              context.fillStyle = 'rgba(36,31,34,.15)'
+              ellipsePath(context, left + width / 2, top + height * 0.9, width * 0.42, height * 0.1)
+              context.fill()
+              context.fillStyle = '#8b9698'
+              context.fillRect(left + width * 0.18, top + height * 0.26, width * 0.64, unit * 0.06)
+              context.fillRect(left + width * 0.25, top + height * 0.2, unit * 0.05, height * 0.55)
+              context.fillRect(left + width * 0.7, top + height * 0.2, unit * 0.05, height * 0.55)
+              context.fillStyle = '#f5fbf7'
+              roundedRectPath(context, left + width * 0.25, top + height * 0.3, width * 0.5, height * 0.43, 3)
+              context.fill()
+              context.strokeStyle = '#a4b9b7'
+              context.stroke()
+              break
+            case 'hamper':
+              box(left + width * 0.12, top + height * 0.15, width * 0.76, height * 0.75, '#b1845b', '#896344')
+              context.fillStyle = '#ecd6b6'
+              context.fillRect(left + width * 0.22, top + height * 0.42, width * 0.56, height * 0.04)
+              context.fillStyle = '#b46f89'
+              context.fillRect(left + width * 0.3, top + height * 0.31, width * 0.26, height * 0.13)
+              break
+            case 'refrigerator':
+              box(left + width * 0.08, top + height * 0.04, width * 0.84, height * 0.92, '#d7e2e2', '#a8b7b8', '#788b8d')
+              context.strokeStyle = '#87999a'
+              context.beginPath()
+              context.moveTo(left + width * 0.12, top + height * 0.54)
+              context.lineTo(left + width * 0.88, top + height * 0.54)
+              context.stroke()
+              context.fillStyle = '#75888a'
+              context.fillRect(left + width * 0.76, top + height * 0.2, unit * 0.05, height * 0.2)
+              context.fillRect(left + width * 0.76, top + height * 0.62, unit * 0.05, height * 0.18)
+              break
+            case 'counter':
+              box(left + width * 0.04, top + height * 0.12, width * 0.92, height * 0.82, '#b8885e', '#805b40')
+              context.fillStyle = '#e0cfb2'
+              context.fillRect(left + width * 0.02, top + height * 0.28, width * 0.96, height * 0.22)
+              context.fillStyle = 'rgba(255,255,255,.55)'
+              context.fillRect(left + width * 0.04, top + height * 0.28, width * 0.92, Math.max(2, unit * 0.05))
+              break
+            case 'stove':
+              box(left + width * 0.04, top + height * 0.12, width * 0.92, height * 0.82, '#7b8587', '#596467')
+              context.fillStyle = '#e7ece9'
+              context.fillRect(left + width * 0.06, top + height * 0.28, width * 0.88, height * 0.23)
+              for (let burner = 0; burner < 4; burner += 1) {
+                const bx = left + width * (0.27 + (burner % 2) * 0.45)
+                const by = top + height * (0.34 + Math.floor(burner / 2) * 0.11)
+                context.strokeStyle = '#515b5e'
+                context.lineWidth = 2
+                context.beginPath()
+                context.arc(bx, by, unit * 0.1, 0, Math.PI * 2)
+                context.stroke()
+              }
+              context.fillStyle = '#d7e1df'
+              context.fillRect(left + width * 0.22, top + height * 0.65, width * 0.56, height * 0.12)
+              break
+            case 'table':
+              box(left + width * 0.08, top + height * 0.1, width * 0.84, height * 0.8, '#b88655', '#815a3d')
+              context.fillStyle = '#527168'
+              roundedRectPath(context, left + width * 0.12, top + height * 0.02, width * 0.2, height * 0.2, unit * 0.05)
+              context.fill()
+              roundedRectPath(context, left + width * 0.68, top + height * 0.02, width * 0.2, height * 0.2, unit * 0.05)
+              context.fill()
+              roundedRectPath(context, left + width * 0.12, top + height * 0.76, width * 0.2, height * 0.2, unit * 0.05)
+              context.fill()
+              roundedRectPath(context, left + width * 0.68, top + height * 0.76, width * 0.2, height * 0.2, unit * 0.05)
+              context.fill()
+              context.fillStyle = '#e3be8a'
+              roundedRectPath(context, left + width * 0.15, top + height * 0.34, width * 0.7, height * 0.25, unit * 0.09)
+              context.fill()
+              context.strokeStyle = '#704d37'
+              context.stroke()
+              context.fillStyle = '#718f78'
+              context.fillRect(left + width * 0.42, top + height * 0.39, width * 0.16, height * 0.12)
+              context.fillStyle = '#f2eee2'
+              context.beginPath()
+              context.arc(left + width * 0.5, top + height * 0.45, unit * 0.055, 0, Math.PI * 2)
+              context.fill()
+              break
+            default:
+              break
+          }
+          return
+        }
+
         if (object.type === 'item') {
           const type = itemType(object.item)
           const color = itemColor(object.item)
@@ -1069,8 +1411,7 @@ function App() {
         context.fillText(spot.title, spotX, point.y + 8)
       })
 
-      if (defenseMode && inside) {
-        const metrics = roomMetrics(width, height)
+      if (animateDefense && inside) {
         engine.hazards.forEach((hazard) => {
           const point = gridToScreen(hazard.col, hazard.row, metrics)
           context.fillStyle = '#d55350'
@@ -1407,6 +1748,7 @@ function App() {
           const colIndex = Math.floor(col)
           const rowIndex = Math.floor(row)
           if (isRoomDoorTile(currentRoom, colIndex, rowIndex)) return false
+          if (isBuiltInFurnitureTile(currentRoom, colIndex, rowIndex)) return true
           const item = roomItems[`${Math.floor(col)}:${Math.floor(row)}`]
           return isBlockingItem(item)
         }
@@ -1857,8 +2199,8 @@ function App() {
       const key = `${column}:${rowIndex}`
       const reservedDoor = HOUSE_ROOMS[currentRoom].doors.some((door) => door.col === column && door.row === rowIndex)
       const reservedSpot = HOUSE_ROOMS[currentRoom].spots.some((spot) => spot.col === column && spot.row === rowIndex)
-      if (reservedDoor || reservedSpot) {
-        setWorldNotice('Keep doorways and room stations clear so they remain accessible.')
+      if (reservedDoor || reservedSpot || isBuiltInFurnitureTile(currentRoom, column, rowIndex)) {
+        setWorldNotice('Keep doorways, stations, and built-in furniture clear. Place items on open floor tiles.')
         return
       }
       const existingItem = roomItems[key]
@@ -1938,6 +2280,7 @@ function App() {
     const blocked = (targetCol, targetRow) => {
       if (worldMap !== 'inside') return false
       if (isRoomDoorTile(currentRoom, targetCol, targetRow)) return false
+      if (isBuiltInFurnitureTile(currentRoom, targetCol, targetRow)) return true
       const item = roomItems[`${targetCol}:${targetRow}`]
       return isBlockingItem(item)
     }
@@ -1986,6 +2329,7 @@ function App() {
     const blocked = (col, row) => {
       if (worldMap !== 'inside') return false
       if (isRoomDoorTile(currentRoom, col, row)) return false
+      if (isBuiltInFurnitureTile(currentRoom, col, row)) return true
       const item = roomItems[`${col}:${row}`]
       return isBlockingItem(item)
     }

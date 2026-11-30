@@ -5,6 +5,74 @@ export const ROOM_ITEM_NAMES = ['Rug', 'Desk', 'Plant', 'Barricade']
 export const ROOM_ITEM_COSTS = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
 export const BARRICADE_DURABILITY = 3
 export const BARRICADE_REPAIR_COST = 5
+export const ROOM_FURNITURE = {
+  living: [
+    { id: 'couch', kind: 'couch', col: 3, row: 3, columns: 4, rows: 2 },
+    { id: 'coffee-table', kind: 'coffee-table', col: 7, row: 4, columns: 3, rows: 1 },
+    { id: 'corner-plant', kind: 'plant', col: 11, row: 1, columns: 1, rows: 1 },
+    { id: 'floor-lamp', kind: 'lamp', col: 10, row: 4, columns: 1, rows: 1 },
+  ],
+  bedroom: [
+    { id: 'bed', kind: 'bed', col: 5, row: 3, columns: 4, rows: 3 },
+    { id: 'nightstand', kind: 'nightstand', col: 9, row: 3, columns: 1, rows: 1 },
+    { id: 'bookshelf', kind: 'bookshelf', col: 11, row: 1, columns: 2, rows: 2 },
+  ],
+  bathroom: [
+    { id: 'bathtub', kind: 'bathtub', col: 8, row: 1, columns: 4, rows: 2 },
+    { id: 'vanity', kind: 'vanity', col: 3, row: 1, columns: 2, rows: 1 },
+    { id: 'towel-rack', kind: 'towel-rack', col: 1, row: 4, columns: 1, rows: 1 },
+    { id: 'bathroom-plant', kind: 'plant', col: 11, row: 6, columns: 1, rows: 1 },
+    { id: 'hamper', kind: 'hamper', col: 9, row: 7, columns: 1, rows: 1 },
+  ],
+  kitchen: [
+    { id: 'refrigerator', kind: 'refrigerator', col: 2, row: 1, columns: 2, rows: 2 },
+    { id: 'counter-left', kind: 'counter', col: 5, row: 2, columns: 2, rows: 1 },
+    { id: 'stove', kind: 'stove', col: 7, row: 2, columns: 2, rows: 1 },
+    { id: 'counter-right', kind: 'counter', col: 9, row: 2, columns: 2, rows: 1 },
+    { id: 'kitchen-table', kind: 'table', col: 6, row: 6, columns: 3, rows: 2 },
+  ],
+}
+
+export const ROOM_HIDING_SPOTS = {
+  living: { col: 5.5, row: 2.5, furnitureId: 'couch' },
+  bedroom: { col: 9.5, row: 5.5, furnitureId: 'bed' },
+  bathroom: { col: 11.5, row: 3.5, furnitureId: 'bathtub' },
+  kitchen: { col: 8.5, row: 8.5, furnitureId: 'kitchen-table' },
+}
+
+export function isBuiltInFurnitureTile(roomId, col, row) {
+  return ROOM_FURNITURE[roomId]?.some((prop) => (
+    col >= prop.col
+    && col < prop.col + prop.columns
+    && row >= prop.row
+    && row < prop.row + prop.rows
+  )) || false
+}
+
+export function getRoomPetHidingSpot(roomId, items = {}) {
+  const preferred = ROOM_HIDING_SPOTS[roomId]
+  if (!preferred) return null
+  const offsets = [
+    [0, 0], [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [-1, 1], [1, -1], [-1, -1],
+  ]
+  for (const [dc, dr] of offsets) {
+    const col = preferred.col + dc
+    const row = preferred.row + dr
+    const tileCol = Math.floor(col)
+    const tileRow = Math.floor(row)
+    if (
+      col < 0.5 || col >= ROOM_GRID.columns - 0.5
+      || row < 0.5 || row >= ROOM_GRID.rows - 0.5
+      || isBuiltInFurnitureTile(roomId, tileCol, tileRow)
+    ) continue
+    const placed = items[`${tileCol}:${tileRow}`]
+    if (placed?.type === 'Desk' || (placed?.type === 'Barricade' && (placed.durability ?? BARRICADE_DURABILITY) > 0)) continue
+    return { col, row, furnitureId: preferred.furnitureId }
+  }
+  return preferred
+}
+
 export const STARTER_PETS = [
   { id: 'cat', name: 'Cat', emoji: '🐈' },
   { id: 'fox', name: 'Fox', emoji: '🦊' },
