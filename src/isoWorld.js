@@ -81,8 +81,8 @@ export function roomMetrics(width, height) {
   const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
   const padding = Math.max(10, Math.min(28, safeWidth * 0.035))
   const wallHeight = Math.min(44, Math.max(18, safeHeight * 0.055))
-  const tileWidth = Math.max(1, Math.floor(((safeWidth - padding * 2) / ROOM_GRID.columns) * 0.85))
-  const tileHeight = Math.max(1, Math.floor(((safeHeight - padding * 2 - wallHeight) / ROOM_GRID.rows) * 0.85))
+  const tileWidth = Math.max(1, Math.floor(((safeWidth - padding * 2) / ROOM_GRID.columns) * 0.75))
+  const tileHeight = Math.max(1, Math.floor(((safeHeight - padding * 2 - wallHeight) / ROOM_GRID.rows) * 0.75))
   const roomWidth = ROOM_GRID.columns * tileWidth
   const roomHeight = ROOM_GRID.rows * tileHeight
   return {
