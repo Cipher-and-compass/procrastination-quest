@@ -1,4 +1,5 @@
-export const ROOM_GRID = { columns: 5, rows: 4 }
+export const ROOM_GRID = { columns: 14, rows: 10 }
+export const OUTSIDE_GRID = { columns: 5, rows: 4 }
 export const HOUSE_ROOM_IDS = ['living', 'bedroom', 'bathroom', 'kitchen']
 export const ROOM_ITEM_NAMES = ['Rug', 'Desk', 'Plant', 'Barricade']
 export const ROOM_ITEM_COSTS = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
@@ -12,15 +13,15 @@ export const HOUSE_ROOMS = {
     wall: '#8d6849',
     wallLight: '#c69a6d',
     spots: [
-      { id: 'quest-board', col: 2, row: 0, title: 'Desk / Quest Board', action: 'Open your quests and choose a focused work chunk.' },
-      { id: 'pet', col: 0, row: 1, title: 'Pet Corner', action: 'Cheer up your companion for a morale boost.' },
-      { id: 'build', col: 3, row: 3, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
+      { id: 'quest-board', col: 7, row: 1, title: 'Desk / Quest Board', action: 'Open your quests and choose a focused work chunk.' },
+      { id: 'pet', col: 2, row: 6, title: 'Pet Corner', action: 'Cheer up your companion for a morale boost.' },
+      { id: 'build', col: 11, row: 8, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
     ],
     doors: [
-      { id: 'bedroom-door', title: 'Bedroom', col: 4, row: 0, to: 'bedroom', toCol: 1, toRow: 1 },
-      { id: 'bathroom-door', title: 'Bathroom', col: 4, row: 2, to: 'bathroom', toCol: 1, toRow: 2 },
-      { id: 'kitchen-door', title: 'Kitchen', col: 0, row: 0, to: 'kitchen', toCol: 3, toRow: 1 },
-      { id: 'front-door', title: 'Front Door', col: 2, row: 3, to: 'outside', toCol: 4, toRow: 2 },
+      { id: 'bedroom-door', title: 'Bedroom', col: 13, row: 2, to: 'bedroom', toCol: 1, toRow: 2 },
+      { id: 'bathroom-door', title: 'Bathroom', col: 13, row: 7, to: 'bathroom', toCol: 1, toRow: 7 },
+      { id: 'kitchen-door', title: 'Kitchen', col: 0, row: 2, to: 'kitchen', toCol: 12, toRow: 2 },
+      { id: 'front-door', title: 'Front Door', col: 6, row: 9, to: 'outside', toCol: 4, toRow: 2 },
     ],
   },
   bedroom: {
@@ -29,10 +30,10 @@ export const HOUSE_ROOMS = {
     wall: '#69617e',
     wallLight: '#aaa0c2',
     spots: [
-      { id: 'closet', col: 1, row: 0, title: 'Closet Door', action: 'Inspect the Closet Villain’s current threat level.' },
+      { id: 'closet', col: 3, row: 1, title: 'Closet Door', action: 'Inspect the Closet Villain’s current threat level.' },
     ],
     doors: [
-      { id: 'bedroom-door', title: 'Living Room', col: 0, row: 1, to: 'living', toCol: 3, toRow: 0 },
+      { id: 'bedroom-door', title: 'Living Room', col: 0, row: 2, to: 'living', toCol: 12, toRow: 2 },
     ],
   },
   bathroom: {
@@ -41,10 +42,10 @@ export const HOUSE_ROOMS = {
     wall: '#54818a',
     wallLight: '#8bb6bc',
     spots: [
-      { id: 'self-care', col: 1, row: 1, title: 'Sink / Self-Care', action: 'Take a moment for a small self-care boost.' },
+      { id: 'self-care', col: 4, row: 4, title: 'Sink / Self-Care', action: 'Take a moment for a small self-care boost.' },
     ],
     doors: [
-      { id: 'bathroom-door', title: 'Living Room', col: 0, row: 2, to: 'living', toCol: 3, toRow: 2 },
+      { id: 'bathroom-door', title: 'Living Room', col: 0, row: 7, to: 'living', toCol: 12, toRow: 7 },
     ],
   },
   kitchen: {
@@ -53,10 +54,10 @@ export const HOUSE_ROOMS = {
     wall: '#92754d',
     wallLight: '#c5a674',
     spots: [
-      { id: 'prep-counter', col: 3, row: 0, title: 'Prep Counter', action: 'Check the counter and plan a small next step.' },
+      { id: 'prep-counter', col: 9, row: 1, title: 'Prep Counter', action: 'Check the counter and plan a small next step.' },
     ],
     doors: [
-      { id: 'kitchen-door', title: 'Living Room', col: 4, row: 1, to: 'living', toCol: 1, toRow: 0 },
+      { id: 'kitchen-door', title: 'Living Room', col: 13, row: 2, to: 'living', toCol: 1, toRow: 2 },
     ],
   },
 }
@@ -78,18 +79,33 @@ export function makeEmptyHouseRooms() {
 export function roomMetrics(width, height) {
   const safeWidth = Number.isFinite(width) && width > 0 ? width : 320
   const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
-  const horizontalSpace = Math.max(1, safeWidth - 32)
-  const tileWidth = Math.max(1, Math.min(92, horizontalSpace / ROOM_GRID.columns))
-  const tileHeight = Math.max(24, Math.min(
-    96,
-    (safeHeight - 100) / ROOM_GRID.rows,
-    tileWidth * 1.05,
-  ))
+  const padding = Math.max(10, Math.min(28, safeWidth * 0.035))
+  const wallHeight = Math.min(44, Math.max(18, safeHeight * 0.055))
+  const tileWidth = Math.max(1, Math.floor((safeWidth - padding * 2) / ROOM_GRID.columns))
+  const tileHeight = Math.max(1, Math.floor((safeHeight - padding * 2 - wallHeight) / ROOM_GRID.rows))
+  const roomWidth = ROOM_GRID.columns * tileWidth
+  const roomHeight = ROOM_GRID.rows * tileHeight
   return {
     tileWidth,
     tileHeight,
-    originX: (safeWidth - ROOM_GRID.columns * tileWidth) / 2,
-    originY: safeHeight - 30 - ROOM_GRID.rows * tileHeight,
+    wallHeight,
+    originX: Math.floor((safeWidth - roomWidth) / 2),
+    originY: Math.floor((safeHeight - roomHeight + wallHeight) / 2),
+  }
+}
+
+export function outsideMetrics(width, height) {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 320
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
+  const padding = Math.max(14, Math.min(32, safeWidth * 0.05))
+  const tileWidth = Math.max(1, Math.min(92, Math.floor((safeWidth - padding * 2) / OUTSIDE_GRID.columns)))
+  const tileHeight = Math.max(1, Math.min(72, Math.floor((safeHeight - padding * 2) / OUTSIDE_GRID.rows)))
+  return {
+    tileWidth,
+    tileHeight,
+    wallHeight: 0,
+    originX: Math.floor((safeWidth - OUTSIDE_GRID.columns * tileWidth) / 2),
+    originY: Math.floor((safeHeight - OUTSIDE_GRID.rows * tileHeight) / 2),
   }
 }
 
@@ -111,7 +127,7 @@ export function screenToGrid(x, y, metrics) {
   }
 }
 
-export function findWalkPath(start, goal, blocked) {
+export function findWalkPath(start, goal, blocked, grid = ROOM_GRID) {
   if (
     !start || !goal
     || !Number.isInteger(start.col) || !Number.isInteger(start.row)
@@ -119,8 +135,8 @@ export function findWalkPath(start, goal, blocked) {
     || typeof blocked !== 'function'
   ) return []
   if (
-    start.col < 0 || start.col >= ROOM_GRID.columns || start.row < 0 || start.row >= ROOM_GRID.rows
-    || goal.col < 0 || goal.col >= ROOM_GRID.columns || goal.row < 0 || goal.row >= ROOM_GRID.rows
+    start.col < 0 || start.col >= grid.columns || start.row < 0 || start.row >= grid.rows
+    || goal.col < 0 || goal.col >= grid.columns || goal.row < 0 || goal.row >= grid.rows
     || blocked(goal.col, goal.row)
   ) return []
 
@@ -138,8 +154,8 @@ export function findWalkPath(start, goal, blocked) {
       const next = { col: current.col + dc, row: current.row + dr }
       const nextKey = `${next.col}:${next.row}`
       if (
-        next.col < 0 || next.col >= ROOM_GRID.columns
-        || next.row < 0 || next.row >= ROOM_GRID.rows
+        next.col < 0 || next.col >= grid.columns
+        || next.row < 0 || next.row >= grid.rows
         || blocked(next.col, next.row)
         || cameFrom.has(nextKey)
       ) return

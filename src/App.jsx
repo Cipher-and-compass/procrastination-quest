@@ -7,10 +7,12 @@ import {
   HOUSE_ROOM_IDS,
   HOUSE_ROOMS,
   OUTSIDE_SPOTS as outsideSpots,
+  OUTSIDE_GRID as outsideGrid,
   ROOM_GRID as roomGrid,
   ROOM_ITEM_COSTS as roomItemCosts,
   ROOM_ITEM_NAMES as roomItemNames,
   makeEmptyHouseRooms,
+  outsideMetrics,
   roomMetrics,
   screenToGrid,
 } from './isoWorld.js'
@@ -226,7 +228,7 @@ function App() {
     playerX: 0.5,
     tokenCount: 0,
     spawnTime: 0,
-    player: { col: 2.5, row: 3.5 },
+    player: { col: 7.5, row: 5.5 },
     target: null,
     path: [],
     keys: new Set(),
@@ -296,7 +298,7 @@ function App() {
       setSelectedZone('map')
       setBuildMode(false)
       setDefenseMode(false)
-      engine.player = { col: 2.5, row: 2.5 }
+      engine.player = { col: 6.5, row: 8.5 }
       engine.path = []
       engine.roomId = 'living'
       engine.scene = 'inside:room:living'
@@ -323,8 +325,8 @@ function App() {
     const engine = worldEngineRef.current
     setCurrentRoom(roomId)
     engine.player = {
-      col: Number.isFinite(col) ? col + 0.5 : 2.5,
-      row: Number.isFinite(row) ? row + 0.5 : 2,
+      col: Number.isFinite(col) ? col + 0.5 : 7.5,
+      row: Number.isFinite(row) ? row + 0.5 : 5.5,
     }
     engine.path = []
     engine.activeSpot = null
@@ -512,7 +514,7 @@ function App() {
       engine.tokenCount = 0
       engine.spawnTime = 0
       if (worldMap === 'inside' && engine.roomId !== currentRoom) {
-        engine.player = { col: 2.5, row: 2 }
+        engine.player = { col: 7.5, row: 5.5 }
       } else if (worldMap !== 'inside') {
         engine.player = { col: 2.5, row: 0.5 }
       }
@@ -533,7 +535,8 @@ function App() {
     canvas.dataset.playerX = String(engine.playerX)
 
     const drawRoomWorld = (width, height, inside) => {
-      const metrics = roomMetrics(width, height)
+      const grid = inside ? roomGrid : outsideGrid
+      const metrics = inside ? roomMetrics(width, height) : outsideMetrics(width, height)
       const room = inside ? HOUSE_ROOMS[currentRoom] : null
       context.fillStyle = inside ? room.floor[0] : '#c9e2c1'
       context.fillRect(0, 0, width, height)
@@ -546,9 +549,9 @@ function App() {
         context.strokeRect(x - metrics.tileWidth / 2, y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
       }
 
-      const roomWidth = roomGrid.columns * metrics.tileWidth
-      const roomHeight = roomGrid.rows * metrics.tileHeight
-      const backWallHeight = Math.min(42, metrics.tileHeight * 0.78)
+      const roomWidth = grid.columns * metrics.tileWidth
+      const roomHeight = grid.rows * metrics.tileHeight
+      const backWallHeight = metrics.wallHeight || Math.min(42, metrics.tileHeight * 0.78)
       if (inside) {
         context.fillStyle = room.wall
         context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, backWallHeight)
@@ -556,7 +559,7 @@ function App() {
         context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, 5)
         context.strokeStyle = 'rgba(35, 38, 42, .24)'
         context.lineWidth = 1
-        for (let panel = 1; panel < roomGrid.columns; panel += 1) {
+        for (let panel = 1; panel < grid.columns; panel += 1) {
           const x = metrics.originX + panel * metrics.tileWidth
           context.beginPath()
           context.moveTo(x, metrics.originY - backWallHeight + 5)
@@ -567,8 +570,8 @@ function App() {
 
       context.fillStyle = inside ? room.floor[0] : '#a9c99f'
       context.fillRect(metrics.originX, metrics.originY, roomWidth, roomHeight)
-      for (let row = 0; row < roomGrid.rows; row += 1) {
-        for (let col = 0; col < roomGrid.columns; col += 1) {
+      for (let row = 0; row < grid.rows; row += 1) {
+        for (let col = 0; col < grid.columns; col += 1) {
           const point = gridToScreen(col + 0.5, row + 0.5, metrics)
           const isRoad = !inside && row === 2
           const base = inside
@@ -618,28 +621,32 @@ function App() {
           const { door } = object
           if (door.to === 'outside') {
             drawFloorTile(point.x, point.y, '#d7ad72', '#fff0cc')
+            const doorWidth = metrics.tileWidth * 0.44
+            const doorHeight = metrics.tileHeight * 0.54
             context.fillStyle = '#ad7651'
-            context.fillRect(point.x - 14, point.y - 16, 28, 17)
+            context.fillRect(point.x - doorWidth / 2, point.y - doorHeight, doorWidth, doorHeight * 0.72)
             context.fillStyle = '#f5ead1'
-            context.fillRect(point.x - 10, point.y - 13, 20, 13)
+            context.fillRect(point.x - doorWidth * 0.36, point.y - doorHeight * 0.88, doorWidth * 0.72, doorHeight * 0.58)
             context.fillStyle = '#75543e'
-            context.fillRect(point.x + 5, point.y - 7, 2, 2)
+            context.fillRect(point.x + doorWidth * 0.15, point.y - doorHeight * 0.58, 2, 2)
             context.fillStyle = '#654a38'
             context.font = 'bold 8px system-ui'
             context.textAlign = 'center'
             context.textBaseline = 'middle'
             context.fillText('WELCOME', point.x, point.y + 10)
           } else {
+            const doorWidth = metrics.tileWidth * 0.44
+            const doorHeight = metrics.tileHeight * 0.5
             context.fillStyle = '#d5b987'
             context.fillRect(point.x - metrics.tileWidth * 0.34, point.y + metrics.tileHeight * 0.12, metrics.tileWidth * 0.68, metrics.tileHeight * 0.28)
             context.strokeStyle = '#fff0cc'
             context.lineWidth = 2
             context.strokeRect(point.x - metrics.tileWidth * 0.34, point.y + metrics.tileHeight * 0.12, metrics.tileWidth * 0.68, metrics.tileHeight * 0.28)
             context.fillStyle = '#855f48'
-            roundedRectPath(context, point.x - 10, point.y - 22, 20, 22, 4)
+            roundedRectPath(context, point.x - doorWidth / 2, point.y - doorHeight, doorWidth, doorHeight, 4)
             context.fill()
             context.fillStyle = '#f1dfbd'
-            context.fillRect(point.x - 7, point.y - 18, 14, 18)
+            context.fillRect(point.x - doorWidth * 0.35, point.y - doorHeight * 0.82, doorWidth * 0.7, doorHeight * 0.82)
             context.fillStyle = '#68513e'
             context.font = 'bold 8px system-ui'
             context.textAlign = 'center'
@@ -650,18 +657,21 @@ function App() {
         }
         if (object.type === 'player') {
           context.fillStyle = 'rgba(35, 48, 47, .2)'
-          ellipsePath(context, point.x, point.y + 4, 12, 5)
+          ellipsePath(context, point.x, point.y + metrics.tileHeight * 0.06, metrics.tileWidth * 0.2, metrics.tileHeight * 0.08)
           context.fill()
+          const bodyWidth = Math.max(10, metrics.tileWidth * 0.28)
+          const bodyHeight = Math.max(18, metrics.tileHeight * 0.4)
+          const headRadius = Math.max(5, Math.min(metrics.tileWidth, metrics.tileHeight) * 0.12)
           context.fillStyle = '#4268d5'
-          roundedRectPath(context, point.x - 8, point.y - 23, 16, 23, 6)
+          roundedRectPath(context, point.x - bodyWidth / 2, point.y - bodyHeight, bodyWidth, bodyHeight, 6)
           context.fill()
           context.fillStyle = '#f0bd91'
           context.beginPath()
-          context.arc(point.x, point.y - 26, 7, 0, Math.PI * 2)
+          context.arc(point.x, point.y - bodyHeight - headRadius * 0.72, headRadius, 0, Math.PI * 2)
           context.fill()
           context.fillStyle = '#463b3b'
           context.beginPath()
-          context.arc(point.x, point.y - 29, 7, Math.PI, Math.PI * 2)
+          context.arc(point.x, point.y - bodyHeight - headRadius * 0.82, headRadius, Math.PI, Math.PI * 2)
           context.fill()
           return
         }
@@ -673,49 +683,53 @@ function App() {
             drawFloorTile(point.x, point.y, color, '#f4cbb4')
           } else if (type === 'Desk') {
             const deskWidth = metrics.tileWidth * 0.62
+            const deskHeight = metrics.tileHeight * 0.34
             const deskX = point.x - deskWidth / 2
-            const deskY = point.y - 18
+            const deskY = point.y - deskHeight
             context.fillStyle = '#61452f'
-            context.fillRect(deskX, deskY + 9, deskWidth, 9)
+            context.fillRect(deskX, deskY + deskHeight * 0.52, deskWidth, deskHeight * 0.48)
             context.fillStyle = color
-            context.fillRect(deskX, deskY, deskWidth, 9)
+            context.fillRect(deskX, deskY, deskWidth, deskHeight * 0.52)
             context.strokeStyle = '#493625'
-            context.strokeRect(deskX, deskY, deskWidth, 18)
+            context.strokeRect(deskX, deskY, deskWidth, deskHeight)
           } else if (type === 'Plant') {
+            const plantSize = Math.min(metrics.tileWidth, metrics.tileHeight)
             context.fillStyle = '#bd7650'
-            context.fillRect(point.x - 7, point.y - 12, 14, 12)
+            context.fillRect(point.x - plantSize * 0.13, point.y - plantSize * 0.25, plantSize * 0.26, plantSize * 0.25)
             context.fillStyle = '#397e4d'
             context.beginPath()
-            context.arc(point.x, point.y - 18, 10, 0, Math.PI * 2)
+            context.arc(point.x, point.y - plantSize * 0.34, plantSize * 0.17, 0, Math.PI * 2)
             context.fill()
             context.beginPath()
-            context.arc(point.x - 6, point.y - 14, 7, 0, Math.PI * 2)
+            context.arc(point.x - plantSize * 0.1, point.y - plantSize * 0.25, plantSize * 0.12, 0, Math.PI * 2)
             context.fill()
           } else {
             const durability = Number.isInteger(object.item?.durability) ? object.item.durability : BARRICADE_DURABILITY
+            const barrierWidth = metrics.tileWidth * 0.72
+            const barrierHeight = metrics.tileHeight * 0.34
             context.globalAlpha = durability > 0 ? 1 : 0.55
             context.fillStyle = color
-            context.fillRect(point.x - 14, point.y - 15, 28, 15)
+            context.fillRect(point.x - barrierWidth / 2, point.y - barrierHeight, barrierWidth, barrierHeight * 0.75)
             context.fillStyle = '#7b8793'
-            context.fillRect(point.x - 14, point.y - 20, 28, 5)
+            context.fillRect(point.x - barrierWidth / 2, point.y - barrierHeight, barrierWidth, barrierHeight * 0.25)
             context.strokeStyle = '#444e58'
             context.lineWidth = 1
-            context.strokeRect(point.x - 14, point.y - 20, 28, 20)
+            context.strokeRect(point.x - barrierWidth / 2, point.y - barrierHeight, barrierWidth, barrierHeight)
             context.fillStyle = '#eec666'
-            context.fillRect(point.x - 7, point.y - 11, 5, 7)
-            context.fillRect(point.x + 2, point.y - 11, 5, 7)
+            context.fillRect(point.x - barrierWidth * 0.25, point.y - barrierHeight * 0.55, barrierWidth * 0.18, barrierHeight * 0.35)
+            context.fillRect(point.x + barrierWidth * 0.07, point.y - barrierHeight * 0.55, barrierWidth * 0.18, barrierHeight * 0.35)
             context.globalAlpha = 1
             context.fillStyle = '#303d49'
-            context.fillRect(point.x - 12, point.y - 20, 24, 4)
+            context.fillRect(point.x - barrierWidth * 0.42, point.y - barrierHeight, barrierWidth * 0.84, 4)
             context.fillStyle = durability > 1 ? '#66c875' : durability === 1 ? '#f1b94c' : '#d85252'
-            context.fillRect(point.x - 11, point.y - 19, 22 * durability / BARRICADE_DURABILITY, 2)
+            context.fillRect(point.x - barrierWidth * 0.38, point.y - barrierHeight + 1, barrierWidth * 0.76 * durability / BARRICADE_DURABILITY, 2)
             if (durability < BARRICADE_DURABILITY) {
               context.strokeStyle = '#403b38'
               context.lineWidth = 1.5
               context.beginPath()
-              context.moveTo(point.x, point.y - 15)
-              context.lineTo(point.x - 3, point.y - 8)
-              context.lineTo(point.x + 2, point.y - 3)
+              context.moveTo(point.x, point.y - barrierHeight)
+              context.lineTo(point.x - barrierWidth * 0.1, point.y - barrierHeight * 0.55)
+              context.lineTo(point.x + barrierWidth * 0.08, point.y - barrierHeight * 0.15)
               context.stroke()
             }
           }
@@ -899,8 +913,9 @@ function App() {
         }
 
         const speed = 2.8 * elapsed
+        const activeGrid = worldMap === 'inside' ? roomGrid : outsideGrid
         const isBlocked = (col, row) => {
-          if (col < 0.5 || col > roomGrid.columns - 0.5 || row < 0.5 || row > roomGrid.rows - 0.5) return true
+          if (col < 0.5 || col > activeGrid.columns - 0.5 || row < 0.5 || row > activeGrid.rows - 0.5) return true
           if (worldMap !== 'inside') return false
           const colIndex = Math.floor(col)
           const rowIndex = Math.floor(row)
@@ -1183,9 +1198,11 @@ function App() {
     setWorldMap(map)
     if (map === 'inside') {
       setCurrentRoom('living')
-      worldEngineRef.current.player = { col: 2.5, row: 2 }
+      worldEngineRef.current.player = { col: 7.5, row: 5.5 }
       worldEngineRef.current.roomId = 'living'
       worldEngineRef.current.doorCooldownUntil = 0
+    } else {
+      worldEngineRef.current.player = { col: 2.5, row: 0.5 }
     }
     setSelectedZone('map')
     setDefenseMode(false)
@@ -1200,7 +1217,7 @@ function App() {
     if (!HOUSE_ROOM_IDS.includes(roomId)) return
     const engine = worldEngineRef.current
     setCurrentRoom(roomId)
-    engine.player = { col: 2.5, row: 2 }
+    engine.player = { col: 7.5, row: 5.5 }
     engine.path = []
     engine.keys.clear()
     engine.activeSpot = null
@@ -1251,16 +1268,19 @@ function App() {
     }
 
     if (selectedZone !== 'map') return
-    const metrics = roomMetrics(rect.width, rect.height)
+    const activeGrid = worldMap === 'inside' ? roomGrid : outsideGrid
+    const metrics = worldMap === 'inside'
+      ? roomMetrics(rect.width, rect.height)
+      : outsideMetrics(rect.width, rect.height)
     const { col, row } = screenToGrid(x, y, metrics)
-    if (col < 0 || col >= roomGrid.columns || row < 0 || row >= roomGrid.rows) return
+    if (col < 0 || col >= activeGrid.columns || row < 0 || row >= activeGrid.rows) return
     const column = Math.floor(col)
     const rowIndex = Math.floor(row)
 
     if (worldMap === 'inside') {
       const door = HOUSE_ROOMS[currentRoom].doors.find((candidate) => {
         const point = gridToScreen(candidate.col + 0.5, candidate.row + 0.5, metrics)
-        return Math.hypot(point.x - x, point.y - y) < 32
+        return Math.hypot(point.x - x, point.y - y) < Math.min(metrics.tileWidth, metrics.tileHeight) * 0.48
       })
       if (door) {
         if (door.to === 'outside') launchWorldZone('yard')
@@ -1272,7 +1292,7 @@ function App() {
     const spots = worldMap === 'inside' ? HOUSE_ROOMS[currentRoom].spots : outsideSpots
     const hitSpot = spots.find((spot) => {
       const point = gridToScreen(spot.col + 0.5, spot.row + 0.5, metrics)
-      return Math.hypot(point.x - x, point.y - y) < 27
+      return Math.hypot(point.x - x, point.y - y) < Math.min(metrics.tileWidth, metrics.tileHeight) * 0.46
     })
     if (hitSpot) {
       setWorldInteraction(hitSpot)
@@ -1387,8 +1407,8 @@ function App() {
       return isBlockingItem(item)
     }
     const start = {
-      col: Math.max(0, Math.min(roomGrid.columns - 1, Math.floor(worldEngineRef.current.player.col))),
-      row: Math.max(0, Math.min(roomGrid.rows - 1, Math.floor(worldEngineRef.current.player.row))),
+      col: Math.max(0, Math.min(activeGrid.columns - 1, Math.floor(worldEngineRef.current.player.col))),
+      row: Math.max(0, Math.min(activeGrid.rows - 1, Math.floor(worldEngineRef.current.player.row))),
     }
     let target = { col: column, row: rowIndex }
     if (blocked(target.col, target.row)) {
@@ -1398,8 +1418,8 @@ function App() {
         { col: target.col, row: target.row + 1 },
         { col: target.col, row: target.row - 1 },
       ].filter((cell) => (
-        cell.col >= 0 && cell.col < roomGrid.columns
-        && cell.row >= 0 && cell.row < roomGrid.rows
+        cell.col >= 0 && cell.col < activeGrid.columns
+        && cell.row >= 0 && cell.row < activeGrid.rows
         && !blocked(cell.col, cell.row)
       ))
       neighbors.sort((a, b) => (
@@ -1409,7 +1429,7 @@ function App() {
       if (!neighbors.length) return
       target = neighbors[0]
     }
-    worldEngineRef.current.path = findWalkPath(start, target, blocked)
+    worldEngineRef.current.path = findWalkPath(start, target, blocked, activeGrid)
     setWorldInteraction(null)
   }
 
@@ -1422,9 +1442,10 @@ function App() {
     }
     const [dc, dr] = offsets[direction]
     const engine = worldEngineRef.current
+    const activeGrid = worldMap === 'inside' ? roomGrid : outsideGrid
     const start = {
-      col: Math.max(0, Math.min(roomGrid.columns - 1, Math.floor(engine.player.col))),
-      row: Math.max(0, Math.min(roomGrid.rows - 1, Math.floor(engine.player.row))),
+      col: Math.max(0, Math.min(activeGrid.columns - 1, Math.floor(engine.player.col))),
+      row: Math.max(0, Math.min(activeGrid.rows - 1, Math.floor(engine.player.row))),
     }
     const target = { col: start.col + dc, row: start.row + dr }
     const blocked = (col, row) => {
@@ -1433,9 +1454,9 @@ function App() {
       const item = roomItems[`${col}:${row}`]
       return isBlockingItem(item)
     }
-    if (target.col < 0 || target.col >= roomGrid.columns || target.row < 0 || target.row >= roomGrid.rows) return
+    if (target.col < 0 || target.col >= activeGrid.columns || target.row < 0 || target.row >= activeGrid.rows) return
     engine.keys.clear()
-    engine.path = findWalkPath(start, target, blocked)
+    engine.path = findWalkPath(start, target, blocked, activeGrid)
     setWorldInteraction(null)
   }
 
