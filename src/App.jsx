@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 const difficultySeconds = {
   Easy: 20,
@@ -35,7 +35,7 @@ const outsideSpots = [
 ]
 
 function isometricMetrics(width, height) {
-  const tileWidth = Math.min(92, ((width - 72) * 2) / (roomGrid.columns + roomGrid.rows))
+  const tileWidth = Math.min(92, ((width - 32) * 2) / (roomGrid.columns + roomGrid.rows))
   const tileHeight = tileWidth * 0.52
   return {
     tileWidth,
@@ -50,6 +50,42 @@ function gridToScreen(col, row, metrics) {
     x: metrics.originX + (col - row) * metrics.tileWidth / 2,
     y: metrics.originY + (col + row) * metrics.tileHeight / 2,
   }
+}
+
+function findWalkPath(start, goal, blocked) {
+  const startKey = `${start.col}:${start.row}`
+  const goalKey = `${goal.col}:${goal.row}`
+  const queue = [{ ...start }]
+  const cameFrom = new Map([[startKey, null]])
+  const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index]
+    const key = `${current.col}:${current.row}`
+    if (key === goalKey) break
+    directions.forEach(([dc, dr]) => {
+      const next = { col: current.col + dc, row: current.row + dr }
+      const nextKey = `${next.col}:${next.row}`
+      if (
+        next.col < 0 || next.col >= roomGrid.columns
+        || next.row < 0 || next.row >= roomGrid.rows
+        || blocked(next.col, next.row)
+        || cameFrom.has(nextKey)
+      ) return
+      cameFrom.set(nextKey, key)
+      queue.push(next)
+    })
+  }
+
+  if (!cameFrom.has(goalKey)) return []
+  const path = []
+  let key = goalKey
+  while (key !== startKey) {
+    const [col, row] = key.split(':').map(Number)
+    path.unshift({ col: col + 0.5, row: row + 0.5 })
+    key = cameFrom.get(key)
+  }
+  return path
 }
 
 function readWorldSave() {
@@ -106,7 +142,7 @@ function App() {
   const [view, setView] = useState('minigame')
   const [worldMap, setWorldMap] = useState(worldData.map)
   const [selectedZone, setSelectedZone] = useState(worldData.zone)
-  const [selectedRoomItem, setSelectedRoomItem] = useState('Rug')
+  const [selectedRoomItem, setSelectedRoomItem] = useState('Walk')
   const [defenseMode, setDefenseMode] = useState(false)
   const [worldScore, setWorldScore] = useState(0)
   const [worldNotice, setWorldNotice] = useState('')
@@ -121,8 +157,9 @@ function App() {
     playerX: 0.5,
     tokenCount: 0,
     spawnTime: 0,
-    player: { col: 2, row: 3 },
+    player: { col: 2.5, row: 3.5 },
     target: null,
+    path: [],
     keys: new Set(),
     activeSpot: null,
   })
@@ -134,7 +171,7 @@ function App() {
   const points = worldData.points
   const roomItems = worldData.items
 
-  function commitWorldData(nextData) {
+  const commitWorldData = useCallback((nextData) => {
     setWorldData(nextData)
     if (nextData.error) return
     try {
@@ -148,7 +185,29 @@ function App() {
     } catch {
       setStorageError('Your browser blocked saving the world locally. Placed items and points will reset after reload.')
     }
-  }
+  }, [])
+
+  const launchWorldZone = useCallback((zone) => {
+    setWorldInteraction(null)
+    if (zone === 'home') {
+      setWorldMap('inside')
+      setSelectedZone('map')
+      setDefenseMode(false)
+      commitWorldData({ ...worldData, map: 'inside', zone: 'map' })
+      const insideTask = tasks.find((task) => task.category === 'inside')
+      if (insideTask) setActiveTaskId(insideTask.id)
+      setWorldNotice('You’re back inside. Tap a room tile to decorate.')
+      return
+    }
+
+    setWorldMap('outside')
+    setSelectedZone(zone)
+    setWorldScore(0)
+    setWorldNotice('')
+    commitWorldData({ ...worldData, map: 'outside', zone })
+    const outsideTask = tasks.find((task) => task.category === 'outside')
+    if (outsideTask) setActiveTaskId(outsideTask.id)
+  }, [commitWorldData, tasks, worldData])
 
   useEffect(() => {
     if (!isRunning) return undefined
@@ -315,6 +374,7 @@ function App() {
       ? `inside:${defenseMode ? 'defense' : 'room'}`
       : `outside:${selectedZone}`
     const engine = worldEngineRef.current
+    const activeSpots = worldMap === 'inside' ? insideSpots : outsideSpots
     if (engine.scene !== scene) {
       engine.scene = scene
       engine.hazards = []
@@ -322,9 +382,14 @@ function App() {
       engine.playerX = 0.5
       engine.tokenCount = 0
       engine.spawnTime = 0
+      engine.player = worldMap === 'inside' ? { col: 2.5, row: 1.5 } : { col: 2.5, row: 0.5 }
+      engine.path = []
+      engine.target = null
+      engine.activeSpot = null
     }
 
     const animateDefense = worldMap === 'inside' && defenseMode && !isLocked
+    const animateWorld = selectedZone === 'map'
     const animateMinigame = worldMap === 'outside'
       && (selectedZone === 'car' || selectedZone === 'errand')
       && isRunning && !isLocked
@@ -332,164 +397,204 @@ function App() {
     let previousTime = 0
     canvas.dataset.playerX = String(engine.playerX)
 
-    const drawRoom = (width, height) => {
-      context.fillStyle = '#d7e8d4'
+    const drawIsometricWorld = (width, height, inside) => {
+      const metrics = isometricMetrics(width, height)
+      context.fillStyle = inside ? '#d9e8d2' : '#c9e2c1'
       context.fillRect(0, 0, width, height)
-      context.fillStyle = '#fff8e9'
-      context.fillRect(14, 14, width - 28, height - 28)
-      context.strokeStyle = '#9b7955'
-      context.lineWidth = 9
-      context.strokeRect(18, 18, width - 36, height - 36)
 
-      const roomX = 30
-      const roomY = 30
-      const roomWidth = width - 60
-      const roomHeight = height - 60
-      const cellWidth = roomWidth / roomGrid.columns
-      const cellHeight = roomHeight / roomGrid.rows
+      const drawDiamond = (x, y, fill, stroke = 'rgba(55, 75, 58, .24)') => {
+        context.beginPath()
+        context.moveTo(x, y - metrics.tileHeight / 2)
+        context.lineTo(x + metrics.tileWidth / 2, y)
+        context.lineTo(x, y + metrics.tileHeight / 2)
+        context.lineTo(x - metrics.tileWidth / 2, y)
+        context.closePath()
+        context.fillStyle = fill
+        context.fill()
+        context.strokeStyle = stroke
+        context.lineWidth = 1
+        context.stroke()
+      }
+
+      context.fillStyle = inside ? '#efe3cc' : '#a9c99f'
+      context.beginPath()
+      const corners = [
+        gridToScreen(0, 0, metrics),
+        gridToScreen(roomGrid.columns, 0, metrics),
+        gridToScreen(roomGrid.columns, roomGrid.rows, metrics),
+        gridToScreen(0, roomGrid.rows, metrics),
+      ]
+      context.moveTo(corners[0].x, corners[0].y)
+      corners.slice(1).forEach((corner) => context.lineTo(corner.x, corner.y))
+      context.closePath()
+      context.fill()
+
+      const tiles = []
       for (let row = 0; row < roomGrid.rows; row += 1) {
-        for (let column = 0; column < roomGrid.columns; column += 1) {
-          context.fillStyle = (row + column) % 2 === 0 ? '#f6efdf' : '#f1e8d7'
-          context.fillRect(roomX + column * cellWidth, roomY + row * cellHeight, cellWidth, cellHeight)
+        for (let col = 0; col < roomGrid.columns; col += 1) {
+          tiles.push({ col, row, depth: col + row })
         }
       }
-      context.strokeStyle = 'rgba(125, 103, 78, .3)'
-      context.lineWidth = 1
-      for (let column = 0; column <= roomGrid.columns; column += 1) {
-        context.beginPath()
-        context.moveTo(roomX + column * cellWidth, roomY)
-        context.lineTo(roomX + column * cellWidth, roomY + roomHeight)
-        context.stroke()
-      }
-      for (let row = 0; row <= roomGrid.rows; row += 1) {
-        context.beginPath()
-        context.moveTo(roomX, roomY + row * cellHeight)
-        context.lineTo(roomX + roomWidth, roomY + row * cellHeight)
-        context.stroke()
-      }
-
-      Object.entries(roomItems).forEach(([key, item]) => {
-        const [column, row] = key.split(':').map(Number)
-        const x = roomX + column * cellWidth
-        const y = roomY + row * cellHeight
-        const insetX = cellWidth * 0.14
-        const insetY = cellHeight * 0.16
-        if (item === 'Rug') {
-          context.fillStyle = '#dc8f71'
-          context.beginPath()
-          context.roundRect(x + insetX, y + insetY, cellWidth - insetX * 2, cellHeight - insetY * 2, 8)
-          context.fill()
-          context.strokeStyle = '#f8d7b8'
-          context.lineWidth = 2
-          context.strokeRect(x + insetX + 5, y + insetY + 5, cellWidth - insetX * 2 - 10, cellHeight - insetY * 2 - 10)
-        } else if (item === 'Desk') {
-          context.fillStyle = '#986b48'
-          context.beginPath()
-          context.roundRect(x + insetX, y + insetY + 3, cellWidth - insetX * 2, cellHeight * 0.58, 4)
-          context.fill()
-          context.fillStyle = '#704d37'
-          context.fillRect(x + cellWidth * 0.3, y + cellHeight * 0.68, 5, cellHeight * 0.19)
-          context.fillRect(x + cellWidth * 0.68, y + cellHeight * 0.68, 5, cellHeight * 0.19)
-        } else if (item === 'Plant') {
-          context.fillStyle = '#c77a4b'
-          context.beginPath()
-          context.roundRect(x + cellWidth * 0.35, y + cellHeight * 0.56, cellWidth * 0.3, cellHeight * 0.23, 4)
-          context.fill()
-          context.fillStyle = '#428a5c'
-          context.beginPath()
-          context.arc(x + cellWidth / 2, y + cellHeight * 0.42, Math.min(cellWidth, cellHeight) * 0.23, 0, Math.PI * 2)
-          context.fill()
-        } else {
-          context.fillStyle = '#6e7885'
-          context.fillRect(x + cellWidth * 0.16, y + cellHeight * 0.35, cellWidth * 0.68, cellHeight * 0.27)
-          context.fillStyle = '#f5cb70'
-          for (let stripe = 0; stripe < 3; stripe += 1) {
-            context.fillRect(x + cellWidth * (0.25 + stripe * 0.22), y + cellHeight * 0.35, cellWidth * 0.09, cellHeight * 0.27)
-          }
-        }
-        context.fillStyle = '#364559'
-        context.font = '11px system-ui'
-        context.textAlign = 'center'
-        context.textBaseline = 'alphabetic'
-        context.fillText(item, x + cellWidth / 2, y + cellHeight - 4)
+      tiles.sort((a, b) => a.depth - b.depth)
+      tiles.forEach(({ col, row }) => {
+        const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+        const isRoad = !inside && row === 2
+        const base = inside
+          ? (col + row) % 2 === 0 ? '#f8efdE' : '#f0e5d1'
+          : isRoad ? '#849096' : (col + row) % 2 === 0 ? '#b9d8ae' : '#afd0a5'
+        drawDiamond(point.x, point.y, base)
       })
 
-      context.fillStyle = '#6b9b75'
+      const backLeft = gridToScreen(0, 0, metrics)
+      const backRight = gridToScreen(roomGrid.columns, 0, metrics)
+      const frontLeft = gridToScreen(0, roomGrid.rows, metrics)
+      const frontRight = gridToScreen(roomGrid.columns, roomGrid.rows, metrics)
+      context.lineWidth = 5
+      context.strokeStyle = inside ? '#8d6849' : '#66835e'
       context.beginPath()
-      context.arc(width / 2, height / 2, 12, 0, Math.PI * 2)
-      context.fill()
-      context.fillStyle = '#fff'
-      context.font = 'bold 10px system-ui'
-      context.textAlign = 'center'
-      context.textBaseline = 'middle'
-      context.fillText('HOME', width / 2, height / 2)
+      context.moveTo(backLeft.x, backLeft.y)
+      context.lineTo(backRight.x, backRight.y)
+      context.lineTo(frontRight.x, frontRight.y)
+      context.moveTo(backLeft.x, backLeft.y)
+      context.lineTo(frontLeft.x, frontLeft.y)
+      context.stroke()
+      context.lineWidth = 2
+      context.strokeStyle = 'rgba(255,255,255,.55)'
+      context.beginPath()
+      context.moveTo(backLeft.x, backLeft.y - 7)
+      context.lineTo(backRight.x, backRight.y - 7)
+      context.lineTo(frontRight.x, frontRight.y - 7)
+      context.moveTo(backLeft.x, backLeft.y - 7)
+      context.lineTo(frontLeft.x, frontLeft.y - 7)
+      context.stroke()
 
-      context.fillStyle = '#fff8e9'
-      context.fillRect(width / 2 - 24, height - 35, 48, 17)
-      context.fillStyle = '#986b48'
-      context.fillRect(width / 2 - 15, height - 31, 30, 7)
-      context.fillStyle = '#364559'
-      context.font = 'bold 9px system-ui'
-      context.fillText('DOOR', width / 2, height - 17)
+      if (inside) {
+        const door = gridToScreen(2.5, roomGrid.rows, metrics)
+        context.fillStyle = '#f6e8ca'
+        context.beginPath()
+        context.roundRect(door.x - 19, door.y - 5, 38, 13, 3)
+        context.fill()
+        context.fillStyle = '#865d3e'
+        context.fillRect(door.x - 10, door.y - 4, 20, 7)
+        context.fillStyle = '#fff'
+        context.font = 'bold 8px system-ui'
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        context.fillText('DOOR', door.x, door.y + 13)
+      }
 
-      if (defenseMode) {
+      const depthObjects = []
+      if (inside) {
+        Object.entries(roomItems).forEach(([key, item]) => {
+          const [col, row] = key.split(':').map(Number)
+          depthObjects.push({ type: 'item', item, col: col + 0.5, row: row + 0.5, depth: col + row + 1 })
+        })
+      }
+      activeSpots.forEach((spot) => {
+        depthObjects.push({ type: 'spot', spot, col: spot.col + 0.5, row: spot.row + 0.5, depth: spot.col + spot.row + 1 })
+      })
+      depthObjects.push({
+        type: 'player',
+        col: engine.player.col,
+        row: engine.player.row,
+        depth: engine.player.col + engine.player.row + 1,
+      })
+      depthObjects.sort((a, b) => a.depth - b.depth)
+
+      depthObjects.forEach((object) => {
+        const point = gridToScreen(object.col, object.row, metrics)
+        if (object.type === 'player') {
+          context.fillStyle = 'rgba(35, 48, 47, .2)'
+          context.beginPath()
+          context.ellipse(point.x, point.y + 4, 12, 5, 0, 0, Math.PI * 2)
+          context.fill()
+          context.fillStyle = '#4268d5'
+          context.beginPath()
+          context.roundRect(point.x - 8, point.y - 23, 16, 23, 6)
+          context.fill()
+          context.fillStyle = '#f0bd91'
+          context.beginPath()
+          context.arc(point.x, point.y - 26, 7, 0, Math.PI * 2)
+          context.fill()
+          context.fillStyle = '#463b3b'
+          context.beginPath()
+          context.arc(point.x, point.y - 29, 7, Math.PI, Math.PI * 2)
+          context.fill()
+          return
+        }
+
+        if (object.type === 'item') {
+          const { item } = object
+          if (item === 'Rug') {
+            drawDiamond(point.x, point.y, '#d58c78', '#f4cbb4')
+          } else if (item === 'Desk') {
+            context.fillStyle = '#6d4d37'
+            context.beginPath()
+            context.ellipse(point.x, point.y - 9, metrics.tileWidth * 0.19, 8, 0, 0, Math.PI * 2)
+            context.fill()
+            context.fillStyle = '#a7774d'
+            context.beginPath()
+            context.ellipse(point.x, point.y - 13, metrics.tileWidth * 0.19, 8, 0, 0, Math.PI * 2)
+            context.fill()
+          } else if (item === 'Plant') {
+            context.fillStyle = '#bd7650'
+            context.fillRect(point.x - 7, point.y - 12, 14, 12)
+            context.fillStyle = '#397e4d'
+            context.beginPath()
+            context.arc(point.x, point.y - 18, 10, 0, Math.PI * 2)
+            context.fill()
+            context.beginPath()
+            context.arc(point.x - 6, point.y - 14, 7, 0, Math.PI * 2)
+            context.fill()
+          } else {
+            context.fillStyle = '#626d79'
+            context.beginPath()
+            context.moveTo(point.x - 15, point.y)
+            context.lineTo(point.x - 12, point.y - 15)
+            context.lineTo(point.x + 12, point.y - 15)
+            context.lineTo(point.x + 15, point.y)
+            context.closePath()
+            context.fill()
+            context.fillStyle = '#eec666'
+            context.fillRect(point.x - 7, point.y - 11, 5, 7)
+            context.fillRect(point.x + 2, point.y - 11, 5, 7)
+          }
+          return
+        }
+
+        const { spot } = object
+        const isActive = engine.activeSpot === spot.id
+        context.fillStyle = isActive ? '#fff1aa' : 'rgba(255,255,255,.86)'
+        context.beginPath()
+        context.ellipse(point.x, point.y - 7, 17, 7, 0, 0, Math.PI * 2)
+        context.fill()
+        context.font = '19px system-ui'
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        const icon = spot.id === 'pet' ? '🐾'
+          : spot.id === 'closet' ? '🚪'
+            : spot.id === 'build' ? '🛠️'
+              : spot.id === 'car' ? '🚗'
+                : spot.id === 'errand' ? '🛒' : '🏠'
+        context.fillText(icon, point.x, point.y - 17)
+        context.font = 'bold 9px system-ui'
+        context.fillStyle = '#263746'
+        context.fillText(spot.title, point.x, point.y + 8)
+      })
+
+      if (defenseMode && inside) {
         engine.hazards.forEach((hazard) => {
           context.fillStyle = '#d55350'
           context.beginPath()
-          context.arc(hazard.x * width, hazard.y * height, 14, 0, Math.PI * 2)
+          context.arc(hazard.x * width, hazard.y * height, 12, 0, Math.PI * 2)
           context.fill()
           context.fillStyle = '#fff'
           context.font = 'bold 13px system-ui'
-          context.fillText('!', hazard.x * width, hazard.y * height + 1)
+          context.textAlign = 'center'
+          context.textBaseline = 'middle'
+          context.fillText('!', hazard.x * width, hazard.y * height)
         })
       }
-    }
-
-    const drawOutsideMap = (width, height) => {
-      context.fillStyle = '#bfe0be'
-      context.fillRect(0, 0, width, height)
-      context.fillStyle = '#8797a0'
-      context.fillRect(0, height * 0.37, width, height * 0.28)
-      context.strokeStyle = '#e9e4c9'
-      context.lineWidth = 3
-      context.setLineDash([15, 11])
-      context.beginPath()
-      context.moveTo(0, height * 0.51)
-      context.lineTo(width, height * 0.51)
-      context.stroke()
-      context.setLineDash([])
-
-      const locations = [
-        { x: 0.07, label: '🚗  CAR', subtitle: 'Driving Minigame', color: '#91b5e8' },
-        { x: 0.37, label: '🛒  ERRAND STOP', subtitle: 'Cart Dash', color: '#f0d17e' },
-        { x: 0.69, label: '🏠  FRONT DOOR', subtitle: 'Return Inside', color: '#e5a28e' },
-      ]
-      locations.forEach((location) => {
-        const boxX = location.x * width
-        const boxWidth = width * 0.24
-        const boxY = height * 0.13
-        const boxHeight = height * 0.22
-        context.fillStyle = 'rgba(43, 74, 57, .15)'
-        context.beginPath()
-        context.roundRect(boxX + 3, boxY + 5, boxWidth, boxHeight, 12)
-        context.fill()
-        context.fillStyle = location.color
-        context.beginPath()
-        context.roundRect(boxX, boxY, boxWidth, boxHeight, 12)
-        context.fill()
-        context.fillStyle = '#263746'
-        context.font = `bold ${Math.max(11, Math.min(15, width * 0.027))}px system-ui`
-        context.textAlign = 'center'
-        context.textBaseline = 'middle'
-        context.fillText(location.label, boxX + boxWidth / 2, boxY + boxHeight * 0.42)
-        context.font = `${Math.max(10, Math.min(13, width * 0.023))}px system-ui`
-        context.fillText(location.subtitle, boxX + boxWidth / 2, boxY + boxHeight * 0.72)
-      })
-      context.fillStyle = '#557454'
-      context.font = 'bold 13px system-ui'
-      context.textAlign = 'center'
-      context.textBaseline = 'middle'
-      context.fillText('Tap a place to explore', width / 2, height * 0.82)
     }
 
     const drawZoneGame = (width, height, elapsed, timestamp) => {
@@ -595,6 +700,63 @@ function App() {
       previousTime = timestamp
       context.clearRect(0, 0, width, height)
 
+      if (animateWorld) {
+        const player = engine.player
+        let dc = 0
+        let dr = 0
+        if (engine.keys.has('ArrowUp') || engine.keys.has('w')) { dc -= 1; dr -= 1 }
+        if (engine.keys.has('ArrowDown') || engine.keys.has('s')) { dc += 1; dr += 1 }
+        if (engine.keys.has('ArrowLeft') || engine.keys.has('a')) { dc -= 1; dr += 1 }
+        if (engine.keys.has('ArrowRight') || engine.keys.has('d')) { dc += 1; dr -= 1 }
+        const keyboardWalking = dc !== 0 || dr !== 0
+        if (keyboardWalking) {
+          engine.path = []
+          const magnitude = Math.hypot(dc, dr)
+          dc /= magnitude
+          dr /= magnitude
+        } else if (engine.path.length) {
+          const next = engine.path[0]
+          dc = next.col - player.col
+          dr = next.row - player.row
+          const distance = Math.hypot(dc, dr)
+          if (distance < 0.035) {
+            player.col = next.col
+            player.row = next.row
+            engine.path.shift()
+            dc = 0
+            dr = 0
+          } else {
+            dc /= distance
+            dr /= distance
+          }
+        }
+
+        const speed = 2.8 * elapsed
+        const isBlocked = (col, row) => {
+          if (col < 0.5 || col > roomGrid.columns - 0.5 || row < 0.5 || row > roomGrid.rows - 0.5) return true
+          if (!inside) return false
+          const item = roomItems[`${Math.floor(col)}:${Math.floor(row)}`]
+          return item === 'Desk' || item === 'Barricade'
+        }
+        const nextCol = player.col + dc * speed
+        const nextRow = player.row + dr * speed
+        if (!isBlocked(nextCol, player.row)) player.col = nextCol
+        if (!isBlocked(player.col, nextRow)) player.row = nextRow
+
+        const nearbySpot = activeSpots.find((spot) => (
+          Math.hypot(player.col - (spot.col + 0.5), player.row - (spot.row + 0.5)) < 0.72
+        ))
+        const spotId = nearbySpot?.id || null
+        if (spotId !== engine.activeSpot) {
+          engine.activeSpot = spotId
+          if (!inside && nearbySpot) {
+            launchWorldZone(nearbySpot.id === 'front-door' ? 'home' : nearbySpot.id)
+          } else {
+            setWorldInteraction(nearbySpot)
+          }
+        }
+      }
+
       if (worldMap === 'inside') {
         if (animateDefense && timestamp - engine.spawnTime > 1050) {
           engine.spawnTime = timestamp
@@ -605,16 +767,15 @@ function App() {
           })
         }
         const getTileAt = (x, y) => {
-          const roomX = 30
-          const roomY = 30
-          const roomWidth = width - 60
-          const roomHeight = height - 60
-          const pixelX = x * width
-          const pixelY = y * height
-          if (pixelX < roomX || pixelX >= roomX + roomWidth || pixelY < roomY || pixelY >= roomY + roomHeight) return null
-          const column = Math.floor((pixelX - roomX) / (roomWidth / roomGrid.columns))
-          const row = Math.floor((pixelY - roomY) / (roomHeight / roomGrid.rows))
-          return roomItems[`${column}:${row}`]
+          const metrics = isometricMetrics(width, height)
+          const screenX = x * width - metrics.originX
+          const screenY = y * height - metrics.originY
+          const col = (screenX / (metrics.tileWidth / 2) + screenY / (metrics.tileHeight / 2)) / 2
+          const row = (screenY / (metrics.tileHeight / 2) - screenX / (metrics.tileWidth / 2)) / 2
+          if (col < 0 || col >= roomGrid.columns || row < 0 || row >= roomGrid.rows) return null
+          const column = Math.floor(col)
+          const gridRow = Math.floor(row)
+          return roomItems[`${column}:${gridRow}`]
         }
         engine.hazards = engine.hazards.filter((hazard) => {
           if (animateDefense) {
@@ -638,41 +799,62 @@ function App() {
           }
           return true
         })
-        drawRoom(width, height)
+        drawIsometricWorld(width, height, true)
       } else if (selectedZone === 'map') {
-        drawOutsideMap(width, height)
+        drawIsometricWorld(width, height, false)
       } else if (selectedZone === 'home') {
-        drawRoom(width, height)
+        drawIsometricWorld(width, height, true)
       } else {
         drawZoneGame(width, height, elapsed, timestamp)
       }
 
-      if (animateDefense || animateMinigame) frameId = window.requestAnimationFrame(draw)
+      if (animateDefense || animateWorld || animateMinigame) frameId = window.requestAnimationFrame(draw)
     }
 
     draw(performance.now())
     return () => window.cancelAnimationFrame(frameId)
-  }, [view, worldMap, selectedZone, defenseMode, roomItems, isRunning, isLocked])
+  }, [view, worldMap, selectedZone, defenseMode, roomItems, isRunning, isLocked, launchWorldZone])
 
   useEffect(() => {
-    if (view !== 'world' || worldMap !== 'outside' || selectedZone !== 'car' || !isRunning || isLocked) return undefined
+    if (view !== 'world') return undefined
 
     const handleKeyDown = (event) => {
-      if (!['ArrowLeft', 'ArrowRight', 'a', 'd', 'A', 'D'].includes(event.key)) return
       const target = event.target
       if (target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
 
+      const engine = worldEngineRef.current
+      if (selectedZone === 'map' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D'].includes(event.key)) {
+        event.preventDefault()
+        engine.keys.add(event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
+        setWorldInteraction(null)
+        return
+      }
+
+      if (worldMap !== 'outside' || selectedZone !== 'car' || !isRunning || isLocked) return
+      if (!['ArrowLeft', 'ArrowRight', 'a', 'd', 'A', 'D'].includes(event.key)) return
       const canvas = worldCanvasRef.current
       if (!canvas) return
       event.preventDefault()
       const currentX = Number(canvas.dataset.playerX)
-      const position = Number.isFinite(currentX) ? currentX : worldEngineRef.current.playerX
+      const position = Number.isFinite(currentX) ? currentX : engine.playerX
       const direction = ['ArrowLeft', 'a', 'A'].includes(event.key) ? -1 : 1
       canvas.dataset.playerX = String(Math.max(0.18, Math.min(0.82, position + direction * 0.055)))
     }
 
+    const handleKeyUp = (event) => {
+      worldEngineRef.current.keys.delete(event.key.toLowerCase().startsWith('arrow') ? event.key : event.key.toLowerCase())
+    }
+    const clearKeys = () => worldEngineRef.current.keys.clear()
+
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', clearKeys)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', clearKeys)
+      clearKeys()
+    }
   }, [view, worldMap, selectedZone, isRunning, isLocked])
 
   function handleAddTask(event) {
@@ -762,27 +944,6 @@ function App() {
     }
   }
 
-  function launchWorldZone(zone) {
-    if (zone === 'home') {
-      setWorldMap('inside')
-      setSelectedZone('map')
-      setDefenseMode(false)
-      commitWorldData({ ...worldData, map: 'inside', zone: 'map' })
-      const insideTask = tasks.find((task) => task.category === 'inside')
-      if (insideTask) setActiveTaskId(insideTask.id)
-      setWorldNotice('You’re back inside. Tap a room tile to decorate.')
-      return
-    }
-
-    setWorldMap('outside')
-    setSelectedZone(zone)
-    setWorldScore(0)
-    setWorldNotice('')
-    commitWorldData({ ...worldData, map: 'outside', zone })
-    const outsideTask = tasks.find((task) => task.category === 'outside')
-    if (outsideTask) setActiveTaskId(outsideTask.id)
-  }
-
   function handleWorldMapChange(map) {
     setWorldMap(map)
     setSelectedZone('map')
@@ -808,9 +969,6 @@ function App() {
     const rect = canvas.getBoundingClientRect()
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
-    const normalizedX = x / rect.width
-    const normalizedY = y / rect.height
-
     if (worldMap === 'inside') {
       if (defenseMode) {
         const engine = worldEngineRef.current
@@ -825,14 +983,39 @@ function App() {
         return
       }
 
-      const roomX = 30
-      const roomY = 30
-      const roomWidth = rect.width - 60
-      const roomHeight = rect.height - 60
-      if (x < roomX || x >= roomX + roomWidth || y < roomY || y >= roomY + roomHeight) return
-      const column = Math.floor((x - roomX) / (roomWidth / roomGrid.columns))
-      const row = Math.floor((y - roomY) / (roomHeight / roomGrid.rows))
-      const key = `${column}:${row}`
+    }
+
+    if (selectedZone !== 'map') return
+    const metrics = isometricMetrics(rect.width, rect.height)
+    const normalizedX = (x - metrics.originX) / (metrics.tileWidth / 2)
+    const normalizedY = (y - metrics.originY) / (metrics.tileHeight / 2)
+    const col = (normalizedX + normalizedY) / 2
+    const row = (normalizedY - normalizedX) / 2
+    if (col < 0 || col >= roomGrid.columns || row < 0 || row >= roomGrid.rows) return
+    const column = Math.floor(col)
+    const rowIndex = Math.floor(row)
+
+    const spots = worldMap === 'inside' ? insideSpots : outsideSpots
+    const hitSpot = spots.find((spot) => {
+      const point = gridToScreen(spot.col + 0.5, spot.row + 0.5, metrics)
+      return Math.hypot(point.x - x, point.y - y) < 27
+    })
+    if (hitSpot) {
+      if (worldMap === 'outside') {
+        launchWorldZone(hitSpot.id === 'front-door' ? 'home' : hitSpot.id)
+      } else {
+        setWorldInteraction(hitSpot)
+        const engine = worldEngineRef.current
+        engine.activeSpot = Math.hypot(
+          engine.player.col - (hitSpot.col + 0.5),
+          engine.player.row - (hitSpot.row + 0.5),
+        ) < 0.72 ? hitSpot.id : null
+      }
+      return
+    }
+
+    if (worldMap === 'inside' && selectedRoomItem !== 'Walk') {
+      const key = `${column}:${rowIndex}`
       const existingItem = roomItems[key]
       if (existingItem) {
         if (selectedRoomItem !== 'Remove / Refund' && existingItem !== selectedRoomItem) {
@@ -848,6 +1031,14 @@ function App() {
         setWorldNotice('There is no item on this tile to remove.')
       } else {
         const cost = roomItemCosts[selectedRoomItem]
+        if (
+          ['Desk', 'Barricade'].includes(selectedRoomItem)
+          && Math.floor(worldEngineRef.current.player.col) === column
+          && Math.floor(worldEngineRef.current.player.row) === rowIndex
+        ) {
+          setWorldNotice('Move off this tile before placing a blocking item.')
+          return
+        }
         if (points < cost) {
           setWorldNotice(`${selectedRoomItem} costs ${cost} points. Unlock a work chunk to earn 25 points.`)
           return
@@ -862,11 +1053,77 @@ function App() {
       return
     }
 
-    if (selectedZone !== 'map') return
-    if (normalizedY < 0.13 || normalizedY > 0.36) return
-    if (normalizedX >= 0.07 && normalizedX <= 0.31) launchWorldZone('car')
-    else if (normalizedX >= 0.37 && normalizedX <= 0.61) launchWorldZone('errand')
-    else if (normalizedX >= 0.69 && normalizedX <= 0.93) launchWorldZone('home')
+    const blocked = (targetCol, targetRow) => {
+      if (worldMap !== 'inside') return false
+      const item = roomItems[`${targetCol}:${targetRow}`]
+      return item === 'Desk' || item === 'Barricade'
+    }
+    const start = {
+      col: Math.max(0, Math.min(roomGrid.columns - 1, Math.floor(worldEngineRef.current.player.col))),
+      row: Math.max(0, Math.min(roomGrid.rows - 1, Math.floor(worldEngineRef.current.player.row))),
+    }
+    let target = { col: column, row: rowIndex }
+    if (blocked(target.col, target.row)) {
+      const neighbors = [
+        { col: target.col + 1, row: target.row },
+        { col: target.col - 1, row: target.row },
+        { col: target.col, row: target.row + 1 },
+        { col: target.col, row: target.row - 1 },
+      ].filter((cell) => (
+        cell.col >= 0 && cell.col < roomGrid.columns
+        && cell.row >= 0 && cell.row < roomGrid.rows
+        && !blocked(cell.col, cell.row)
+      ))
+      neighbors.sort((a, b) => (
+        Math.abs(a.col - start.col) + Math.abs(a.row - start.row)
+        - Math.abs(b.col - start.col) - Math.abs(b.row - start.row)
+      ))
+      if (!neighbors.length) return
+      target = neighbors[0]
+    }
+    worldEngineRef.current.path = findWalkPath(start, target, blocked)
+    setWorldInteraction(null)
+  }
+
+  function walkOneTile(direction) {
+    const offsets = {
+      up: [-1, -1],
+      down: [1, 1],
+      left: [-1, 1],
+      right: [1, -1],
+    }
+    const [dc, dr] = offsets[direction]
+    const engine = worldEngineRef.current
+    const start = {
+      col: Math.max(0, Math.min(roomGrid.columns - 1, Math.floor(engine.player.col))),
+      row: Math.max(0, Math.min(roomGrid.rows - 1, Math.floor(engine.player.row))),
+    }
+    const target = { col: start.col + dc, row: start.row + dr }
+    const blocked = (col, row) => {
+      if (worldMap !== 'inside') return false
+      const item = roomItems[`${col}:${row}`]
+      return item === 'Desk' || item === 'Barricade'
+    }
+    if (target.col < 0 || target.col >= roomGrid.columns || target.row < 0 || target.row >= roomGrid.rows) return
+    engine.keys.clear()
+    engine.path = findWalkPath(start, target, blocked)
+    setWorldInteraction(null)
+  }
+
+  function handleWorldInteraction() {
+    if (!worldInteraction) return
+    if (worldInteraction.id === 'build') {
+      setSelectedRoomItem('Walk')
+      setWorldNotice('Build spot ready. Select an item and tap a room tile to place it.')
+    } else if (worldInteraction.id === 'pet') {
+      setWorldNotice('Your pet is delighted you stopped by. That counts as a tiny win!')
+    } else if (worldInteraction.id === 'closet') {
+      setWorldNotice('The Closet Villain retreats when you pick one small thing to put away.')
+    } else if (worldInteraction.id === 'car' || worldInteraction.id === 'errand') {
+      launchWorldZone(worldInteraction.id)
+    } else if (worldInteraction.id === 'front-door') {
+      launchWorldZone('home')
+    }
   }
 
   const timerControls = (
@@ -950,7 +1207,7 @@ function App() {
         .points-pill { flex: 0 0 auto; border: 1px solid #f1dfb6; border-radius: 999px; padding: 6px 11px; color: #78551f; background: #fff8e9; font-size: .82rem; font-weight: 800; }
         .world-tabs { margin-top: 17px; }
         .world-instructions { margin: 14px 0 0 !important; color: var(--muted); font-size: .84rem; }
-        .world-canvas { display: block; width: 100%; height: 340px; margin-top: 10px; border: 1px solid #dce5ee; border-radius: 13px; cursor: crosshair; touch-action: none; }
+        .world-canvas { display: block; width: 100%; height: 380px; margin-top: 10px; border: 1px solid #dce5ee; border-radius: 13px; cursor: crosshair; touch-action: none; }
         .world-canvas:focus-visible { outline: 3px solid rgba(66, 104, 213, .35); outline-offset: 2px; }
         .outside-map-canvas { cursor: pointer; }
         .world-controls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 13px; }
@@ -975,6 +1232,17 @@ function App() {
         .zone-title-row h3 { margin: 0; font-size: 1.05rem; }
         .zone-title-row .world-instructions { margin-top: 3px !important; }
         .back-button { flex: 0 0 auto; border: 1px solid #d9e1eb; border-radius: 9px; padding: 7px 10px; color: #4a5d76; background: white; font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; }
+        .world-interaction { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 11px 13px; border: 1px solid #f0dda8; border-radius: 11px; background: #fff9e9; }
+        .world-interaction strong { display: block; color: #5e4d28; font-size: .88rem; }
+        .world-interaction p { margin: 2px 0 0; color: #786845; font-size: .8rem; }
+        .interaction-button { min-height: 38px; padding: 7px 12px; white-space: nowrap; }
+        .walk-controls { display: grid; grid-template-columns: repeat(3, 42px); grid-template-rows: repeat(2, 38px); justify-content: center; gap: 5px; margin: 11px auto 0; }
+        .walk-controls button { border: 1px solid #d9e1eb; border-radius: 9px; color: #35485f; background: #f7f9fc; font-size: 1.05rem; font-weight: 800; cursor: pointer; touch-action: manipulation; }
+        .walk-controls button:hover { background: #edf2ff; border-color: #9aaddc; }
+        .walk-controls .walk-up { grid-column: 2; }
+        .walk-controls .walk-left { grid-column: 1; grid-row: 2; }
+        .walk-controls .walk-down { grid-column: 2; grid-row: 2; }
+        .walk-controls .walk-right { grid-column: 3; grid-row: 2; }
         .game-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
         .mode-pill { border-radius: 999px; padding: 5px 10px; color: #415a9e; background: #edf2ff; font-size: .75rem; font-weight: 800; white-space: nowrap; }
         .game-canvas { display: block; width: 100%; height: 260px; margin-top: 14px; border: 1px solid #dce5ee; border-radius: 13px; touch-action: none; cursor: crosshair; }
@@ -1016,7 +1284,7 @@ function App() {
           .quest-card { padding: 17px; border-radius: 15px; }
           .add-row { grid-template-columns: 1fr; }
           .game-canvas { height: 220px; }
-          .world-canvas { height: 280px; }
+          .world-canvas { height: 300px; }
           .timer-row { align-items: flex-end; }
           .control-row { grid-template-columns: 1fr; }
           .quest-header { display: block; }
@@ -1027,6 +1295,8 @@ function App() {
           .defense-button { width: 100%; }
           .zone-buttons { grid-template-columns: 1fr; }
           .zone-buttons button { display: flex; justify-content: space-between; align-items: center; gap: 9px; }
+          .world-interaction { align-items: stretch; flex-direction: column; }
+          .interaction-button { width: 100%; }
           .hype-card { display: block; }
           .hype-button { width: 100%; margin-top: 15px; }
         }
@@ -1129,15 +1399,16 @@ function App() {
                 <p className="world-instructions">
                   {defenseMode
                     ? 'Defense test active: click or tap red hazards before they reach the center. Barricade tiles block or slow them.'
-                    : 'Choose a build tool, then tap a floor tile. Remove / Refund returns an item’s full point cost.'}
+                    : 'Walk with arrows / WASD, tap a floor tile, or use the D-pad. Choose a build tool to place an item on a tile.'}
                 </p>
                 <div className="canvas-locked">
                   <canvas
                     ref={worldCanvasRef}
                     className="world-canvas"
+                    tabIndex={0}
                     onPointerMove={handleWorldPointerMove}
                     onPointerDown={handleWorldPointerDown}
-                    aria-label="Top-down house room grid. Place room items or clear hazards in defense mode."
+                    aria-label="Isometric top-down house. Move the character with arrows, WASD, the D-pad, or tap a floor tile."
                     role="img"
                   >
                     Your browser does not support HTML5 Canvas.
@@ -1149,11 +1420,28 @@ function App() {
                     </div>
                   )}
                 </div>
+                {worldInteraction && !worldInteraction.auto && (
+                  <div className="world-interaction" role="status">
+                    <div>
+                      <strong>{worldInteraction.title}</strong>
+                      <p>{worldInteraction.action}</p>
+                    </div>
+                    <button type="button" className="quest-button interaction-button" onClick={handleWorldInteraction}>
+                      {worldInteraction.id === 'build' ? 'Open Build Tools' : worldInteraction.id === 'closet' ? 'Face the Villain' : 'Visit Pet Spot'}
+                    </button>
+                  </div>
+                )}
+                <div className="walk-controls" role="group" aria-label="Walk direction controls">
+                  <button type="button" className="walk-up" aria-label="Walk up" onClick={() => walkOneTile('up')}>↑</button>
+                  <button type="button" className="walk-left" aria-label="Walk left" onClick={() => walkOneTile('left')}>←</button>
+                  <button type="button" className="walk-down" aria-label="Walk down" onClick={() => walkOneTile('down')}>↓</button>
+                  <button type="button" className="walk-right" aria-label="Walk right" onClick={() => walkOneTile('right')}>→</button>
+                </div>
                 <div className="world-controls">
                   <div className="room-tools">
                     <span className="field-label">Build palette · World Points</span>
                     <div className="item-picker" role="group" aria-label="Room item to place">
-                      {[...roomItemNames, 'Remove / Refund'].map((item) => (
+                      {['Walk', ...roomItemNames, 'Remove / Refund'].map((item) => (
                         <button
                           key={item}
                           type="button"
@@ -1162,7 +1450,7 @@ function App() {
                           onClick={() => setSelectedRoomItem(item)}
                           disabled={isRunning}
                         >
-                          {roomItemCosts[item] ? `${item} - ${roomItemCosts[item]} pts` : item}
+                          {item === 'Walk' ? 'Walk / Move' : roomItemCosts[item] ? `${item} - ${roomItemCosts[item]} pts` : item}
                         </button>
                       ))}
                     </div>
@@ -1183,16 +1471,23 @@ function App() {
               <>
                 {selectedZone === 'map' ? (
                   <>
-                    <p className="world-instructions">Choose a place on the map or use a destination button below.</p>
+                    <p className="world-instructions">Walk with arrows / WASD, tap a tile, or use the D-pad. Approach or tap a location to enter it.</p>
                     <canvas
                       ref={worldCanvasRef}
                       className="world-canvas outside-map-canvas"
+                      tabIndex={0}
                       onPointerDown={handleWorldPointerDown}
-                      aria-label="Outside map with Car, Errand Stop, and Front Door destinations."
+                      aria-label="Isometric outside world map with Car, Errand Stop, and Front Door locations."
                       role="img"
                     >
                       Your browser does not support HTML5 Canvas.
                     </canvas>
+                    <div className="walk-controls" role="group" aria-label="Walk direction controls">
+                      <button type="button" className="walk-up" aria-label="Walk up" onClick={() => walkOneTile('up')}>↑</button>
+                      <button type="button" className="walk-left" aria-label="Walk left" onClick={() => walkOneTile('left')}>←</button>
+                      <button type="button" className="walk-down" aria-label="Walk down" onClick={() => walkOneTile('down')}>↓</button>
+                      <button type="button" className="walk-right" aria-label="Walk right" onClick={() => walkOneTile('right')}>→</button>
+                    </div>
                     <div className="zone-buttons">
                       <button type="button" onClick={() => launchWorldZone('car')}><strong>🚗 Car</strong><span>Driving Minigame</span></button>
                       <button type="button" onClick={() => launchWorldZone('errand')}><strong>🛒 Errand Stop</strong><span>Cart Dash</span></button>
