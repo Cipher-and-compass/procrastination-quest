@@ -18,6 +18,40 @@ const initialTasks = [
   { id: 2, title: 'Pick up groceries', category: 'outside' },
 ]
 
+const worldSaveKey = 'procrastination-quest-world'
+const roomGrid = { columns: 5, rows: 4 }
+const roomItemNames = ['Rug', 'Desk', 'Plant', 'Barricade']
+
+function readWorldSave() {
+  try {
+    const saved = window.localStorage.getItem(worldSaveKey)
+    if (!saved) return { points: 0, items: {}, error: '' }
+
+    const parsed = JSON.parse(saved)
+    if (!Number.isInteger(parsed.points) || parsed.points < 0 || !parsed.items || typeof parsed.items !== 'object') {
+      throw new Error('Saved room data has an unexpected format.')
+    }
+
+    const items = Object.fromEntries(
+      Object.entries(parsed.items).filter(([key, item]) => {
+        const coordinates = key.split(':')
+        const [column, row] = coordinates.map(Number)
+        return coordinates.length === 2
+          && roomItemNames.includes(item)
+          && Number.isInteger(column) && column >= 0 && column < roomGrid.columns
+          && Number.isInteger(row) && row >= 0 && row < roomGrid.rows
+      }),
+    )
+    return { points: parsed.points, items, error: '' }
+  } catch {
+    return {
+      points: 0,
+      items: {},
+      error: 'Saved world data could not be loaded. This session can still be played, but changes will not overwrite the saved data.',
+    }
+  }
+}
+
 function App() {
   const [tasks, setTasks] = useState(initialTasks)
   const [activeTaskId, setActiveTaskId] = useState(1)
@@ -30,12 +64,36 @@ function App() {
   const [score, setScore] = useState(0)
   const [quoteIndex, setQuoteIndex] = useState(0)
   const [loungeMessage, setLoungeMessage] = useState('')
+  const [view, setView] = useState('minigame')
+  const [worldMap, setWorldMap] = useState('inside')
+  const [selectedZone, setSelectedZone] = useState('map')
+  const [selectedRoomItem, setSelectedRoomItem] = useState('Rug')
+  const [defenseMode, setDefenseMode] = useState(false)
+  const [worldScore, setWorldScore] = useState(0)
+  const [worldNotice, setWorldNotice] = useState('')
+  const [worldData, setWorldData] = useState(readWorldSave)
+  const [storageError, setStorageError] = useState('')
   const canvasRef = useRef(null)
+  const worldCanvasRef = useRef(null)
+  const worldEngineRef = useRef({ scene: '', hazards: [], things: [], playerX: 0.5, spawnTime: 0 })
   const timerEndsAt = useRef(0)
   const nextTaskId = useRef(3)
 
   const activeTask = tasks.find((task) => task.id === activeTaskId)
   const mode = activeTask?.category === 'outside' ? 'outside' : 'inside'
+  const points = worldData.points
+  const roomItems = worldData.items
+
+  function commitWorldData(nextData) {
+    setWorldData(nextData)
+    if (nextData.error) return
+    try {
+      window.localStorage.setItem(worldSaveKey, JSON.stringify({ points: nextData.points, items: nextData.items }))
+      setStorageError('')
+    } catch {
+      setStorageError('Your browser blocked saving the world locally. Placed items and points will reset after reload.')
+    }
+  }
 
   useEffect(() => {
     if (!isRunning) return undefined
@@ -54,7 +112,7 @@ function App() {
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !isRunning) return undefined
+    if (!canvas || !isRunning || view !== 'minigame') return undefined
 
     const context = canvas.getContext('2d')
     if (!context) return undefined
@@ -189,7 +247,311 @@ function App() {
 
     frameId = window.requestAnimationFrame(draw)
     return () => window.cancelAnimationFrame(frameId)
-  }, [isRunning, mode])
+  }, [isRunning, mode, view])
+
+  useEffect(() => {
+    const canvas = worldCanvasRef.current
+    if (!canvas || view !== 'world') return undefined
+
+    const context = canvas.getContext('2d')
+    if (!context) return undefined
+
+    const scene = worldMap === 'inside'
+      ? `inside:${defenseMode ? 'defense' : 'room'}`
+      : `outside:${selectedZone}`
+    const engine = worldEngineRef.current
+    if (engine.scene !== scene) {
+      engine.scene = scene
+      engine.hazards = []
+      engine.things = []
+      engine.playerX = 0.5
+      engine.spawnTime = 0
+    }
+
+    const animateDefense = worldMap === 'inside' && defenseMode && !isLocked
+    const animateMinigame = worldMap === 'outside'
+      && (selectedZone === 'car' || selectedZone === 'errand')
+      && isRunning && !isLocked
+    let frameId
+    let previousTime = 0
+    canvas.dataset.playerX = String(engine.playerX)
+
+    const drawRoom = (width, height) => {
+      context.fillStyle = '#d7e8d4'
+      context.fillRect(0, 0, width, height)
+      context.fillStyle = '#fff8e9'
+      context.fillRect(14, 14, width - 28, height - 28)
+      context.strokeStyle = '#9b7955'
+      context.lineWidth = 9
+      context.strokeRect(18, 18, width - 36, height - 36)
+
+      const roomX = 30
+      const roomY = 30
+      const roomWidth = width - 60
+      const roomHeight = height - 60
+      const cellWidth = roomWidth / roomGrid.columns
+      const cellHeight = roomHeight / roomGrid.rows
+      context.fillStyle = '#f6efdf'
+      context.fillRect(roomX, roomY, roomWidth, roomHeight)
+      context.strokeStyle = 'rgba(125, 103, 78, .3)'
+      context.lineWidth = 1
+      for (let column = 0; column <= roomGrid.columns; column += 1) {
+        context.beginPath()
+        context.moveTo(roomX + column * cellWidth, roomY)
+        context.lineTo(roomX + column * cellWidth, roomY + roomHeight)
+        context.stroke()
+      }
+      for (let row = 0; row <= roomGrid.rows; row += 1) {
+        context.beginPath()
+        context.moveTo(roomX, roomY + row * cellHeight)
+        context.lineTo(roomX + roomWidth, roomY + row * cellHeight)
+        context.stroke()
+      }
+
+      Object.entries(roomItems).forEach(([key, item]) => {
+        const [column, row] = key.split(':').map(Number)
+        const x = roomX + column * cellWidth
+        const y = roomY + row * cellHeight
+        const insetX = cellWidth * 0.14
+        const insetY = cellHeight * 0.16
+        if (item === 'Rug') {
+          context.fillStyle = '#dc8f71'
+          context.beginPath()
+          context.roundRect(x + insetX, y + insetY, cellWidth - insetX * 2, cellHeight - insetY * 2, 8)
+          context.fill()
+          context.strokeStyle = '#f8d7b8'
+          context.lineWidth = 2
+          context.strokeRect(x + insetX + 5, y + insetY + 5, cellWidth - insetX * 2 - 10, cellHeight - insetY * 2 - 10)
+        } else if (item === 'Desk') {
+          context.fillStyle = '#986b48'
+          context.beginPath()
+          context.roundRect(x + insetX, y + insetY + 3, cellWidth - insetX * 2, cellHeight * 0.58, 4)
+          context.fill()
+          context.fillStyle = '#704d37'
+          context.fillRect(x + cellWidth * 0.3, y + cellHeight * 0.68, 5, cellHeight * 0.19)
+          context.fillRect(x + cellWidth * 0.68, y + cellHeight * 0.68, 5, cellHeight * 0.19)
+        } else if (item === 'Plant') {
+          context.fillStyle = '#c77a4b'
+          context.beginPath()
+          context.roundRect(x + cellWidth * 0.35, y + cellHeight * 0.56, cellWidth * 0.3, cellHeight * 0.23, 4)
+          context.fill()
+          context.fillStyle = '#428a5c'
+          context.beginPath()
+          context.arc(x + cellWidth / 2, y + cellHeight * 0.42, Math.min(cellWidth, cellHeight) * 0.23, 0, Math.PI * 2)
+          context.fill()
+        } else {
+          context.fillStyle = '#6e7885'
+          context.fillRect(x + cellWidth * 0.16, y + cellHeight * 0.35, cellWidth * 0.68, cellHeight * 0.27)
+          context.fillStyle = '#f5cb70'
+          for (let stripe = 0; stripe < 3; stripe += 1) {
+            context.fillRect(x + cellWidth * (0.25 + stripe * 0.22), y + cellHeight * 0.35, cellWidth * 0.09, cellHeight * 0.27)
+          }
+        }
+        context.fillStyle = '#364559'
+        context.font = '11px system-ui'
+        context.textAlign = 'center'
+        context.textBaseline = 'alphabetic'
+        context.fillText(item, x + cellWidth / 2, y + cellHeight - 4)
+      })
+
+      context.fillStyle = '#6b9b75'
+      context.beginPath()
+      context.arc(width / 2, height / 2, 12, 0, Math.PI * 2)
+      context.fill()
+      context.fillStyle = '#fff'
+      context.font = 'bold 10px system-ui'
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      context.fillText('HOME', width / 2, height / 2)
+
+      if (defenseMode) {
+        engine.hazards.forEach((hazard) => {
+          context.fillStyle = '#d55350'
+          context.beginPath()
+          context.arc(hazard.x * width, hazard.y * height, 14, 0, Math.PI * 2)
+          context.fill()
+          context.fillStyle = '#fff'
+          context.font = 'bold 13px system-ui'
+          context.fillText('!', hazard.x * width, hazard.y * height + 1)
+        })
+      }
+    }
+
+    const drawOutsideMap = (width, height) => {
+      context.fillStyle = '#bfe0be'
+      context.fillRect(0, 0, width, height)
+      context.fillStyle = '#8797a0'
+      context.fillRect(0, height * 0.37, width, height * 0.28)
+      context.strokeStyle = '#e9e4c9'
+      context.lineWidth = 3
+      context.setLineDash([15, 11])
+      context.beginPath()
+      context.moveTo(0, height * 0.51)
+      context.lineTo(width, height * 0.51)
+      context.stroke()
+      context.setLineDash([])
+
+      const locations = [
+        { x: 0.07, label: '🚗  CAR', subtitle: 'Driving Minigame', color: '#91b5e8' },
+        { x: 0.37, label: '🛒  ERRAND STOP', subtitle: 'Cart Dash', color: '#f0d17e' },
+        { x: 0.69, label: '🏠  HOME DOOR', subtitle: 'Return Inside', color: '#e5a28e' },
+      ]
+      locations.forEach((location) => {
+        const boxX = location.x * width
+        const boxWidth = width * 0.24
+        const boxY = height * 0.13
+        const boxHeight = height * 0.22
+        context.fillStyle = 'rgba(43, 74, 57, .15)'
+        context.beginPath()
+        context.roundRect(boxX + 3, boxY + 5, boxWidth, boxHeight, 12)
+        context.fill()
+        context.fillStyle = location.color
+        context.beginPath()
+        context.roundRect(boxX, boxY, boxWidth, boxHeight, 12)
+        context.fill()
+        context.fillStyle = '#263746'
+        context.font = `bold ${Math.max(11, Math.min(15, width * 0.027))}px system-ui`
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        context.fillText(location.label, boxX + boxWidth / 2, boxY + boxHeight * 0.42)
+        context.font = `${Math.max(10, Math.min(13, width * 0.023))}px system-ui`
+        context.fillText(location.subtitle, boxX + boxWidth / 2, boxY + boxHeight * 0.72)
+      })
+      context.fillStyle = '#557454'
+      context.font = 'bold 13px system-ui'
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      context.fillText('Tap a place to explore', width / 2, height * 0.82)
+    }
+
+    const drawZoneGame = (width, height, elapsed, timestamp) => {
+      const isDriving = selectedZone === 'car'
+      context.fillStyle = isDriving ? '#4b5964' : '#d5ebd7'
+      context.fillRect(0, 0, width, height)
+      if (isDriving) {
+        context.fillStyle = '#79858b'
+        context.fillRect(width * 0.12, 0, width * 0.76, height)
+        context.strokeStyle = '#f6e8ac'
+        context.lineWidth = 3
+        context.setLineDash([18, 14])
+        context.beginPath()
+        context.moveTo(width / 2, 0)
+        context.lineTo(width / 2, height)
+        context.stroke()
+        context.setLineDash([])
+      } else {
+        context.fillStyle = '#e7dabd'
+        context.fillRect(width * 0.08, height * 0.08, width * 0.84, height * 0.82)
+        context.fillStyle = '#b9dbb3'
+        context.fillRect(width * 0.1, height * 0.12, width * 0.8, height * 0.14)
+        context.fillStyle = '#d2c49f'
+        context.fillRect(width * 0.1, height * 0.3, width * 0.8, height * 0.58)
+      }
+
+      const pointerX = Number(canvas.dataset.playerX)
+      if (Number.isFinite(pointerX)) engine.playerX += (pointerX - engine.playerX) * Math.min(elapsed * 10, 1)
+      if (isRunning && timestamp - engine.spawnTime > 800) {
+        engine.spawnTime = timestamp
+        engine.things.push({
+          x: 0.12 + Math.random() * 0.76,
+          y: -16,
+          speed: 90 + Math.random() * 65,
+          label: isDriving ? '🚧' : ['🥕', '🍎', '🥛'][Math.floor(Math.random() * 3)],
+        })
+      }
+
+      const playerY = height * 0.83
+      const playerWidth = isDriving ? 38 : 54
+      const playerHeight = isDriving ? 56 : 30
+      const playerLeft = engine.playerX * width - playerWidth / 2
+      engine.things = engine.things.filter((thing) => {
+        if (isRunning) thing.y += thing.speed * elapsed
+        const overlaps = thing.y + 13 >= playerY
+          && thing.y - 13 <= playerY + playerHeight
+          && thing.x * width + 15 >= playerLeft
+          && thing.x * width - 15 <= playerLeft + playerWidth
+        if (overlaps) {
+          if (isDriving) {
+            setWorldNotice('You clipped a road hazard. Keep steering to avoid the next one.')
+          } else {
+            setWorldScore((value) => value + 1)
+          }
+          return false
+        }
+        return thing.y < height + 20
+      })
+      engine.things.forEach((thing) => {
+        context.font = '25px system-ui'
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        context.fillText(thing.label, thing.x * width, thing.y)
+      })
+      context.fillStyle = isDriving ? '#4d9dd1' : '#455b6a'
+      context.beginPath()
+      context.roundRect(playerLeft, playerY, playerWidth, playerHeight, 9)
+      context.fill()
+      context.fillStyle = '#fff'
+      context.font = '18px system-ui'
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      context.fillText(isDriving ? '🚙' : '🛒', engine.playerX * width, playerY + playerHeight / 2)
+    }
+
+    const draw = (timestamp) => {
+      const rect = canvas.getBoundingClientRect()
+      const width = rect.width
+      const height = rect.height
+      const pixelRatio = window.devicePixelRatio || 1
+      const pixelWidth = Math.round(width * pixelRatio)
+      const pixelHeight = Math.round(height * pixelRatio)
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth
+        canvas.height = pixelHeight
+      }
+      context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+      const elapsed = previousTime ? Math.min((timestamp - previousTime) / 1000, 0.05) : 0
+      previousTime = timestamp
+      context.clearRect(0, 0, width, height)
+
+      if (worldMap === 'inside') {
+        if (animateDefense && timestamp - engine.spawnTime > 1050) {
+          engine.spawnTime = timestamp
+          const side = Math.floor(Math.random() * 4)
+          engine.hazards.push({
+            x: side === 0 ? Math.random() : side === 1 ? 0 : side === 2 ? Math.random() : 1,
+            y: side === 0 ? 0 : side === 1 ? Math.random() : side === 2 ? 1 : Math.random(),
+          })
+        }
+        engine.hazards = engine.hazards.filter((hazard) => {
+          if (animateDefense) {
+            const dx = width / 2 - hazard.x * width
+            const dy = height / 2 - hazard.y * height
+            const distance = Math.hypot(dx, dy)
+            if (distance < 22) {
+              setWorldNotice('A clutter token reached the room center—try clearing them sooner.')
+              return false
+            }
+            const step = Math.min(65 * elapsed, distance)
+            hazard.x += (dx / distance) * step / width
+            hazard.y += (dy / distance) * step / height
+          }
+          return true
+        })
+        drawRoom(width, height)
+      } else if (selectedZone === 'map') {
+        drawOutsideMap(width, height)
+      } else if (selectedZone === 'home') {
+        drawRoom(width, height)
+      } else {
+        drawZoneGame(width, height, elapsed, timestamp)
+      }
+
+      if (animateDefense || animateMinigame) frameId = window.requestAnimationFrame(draw)
+    }
+
+    draw(performance.now())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [view, worldMap, selectedZone, defenseMode, roomItems, isRunning, isLocked])
 
   function handleAddTask(event) {
     event.preventDefault()
@@ -214,6 +576,7 @@ function App() {
   function handleStart() {
     if (!activeTask || isLocked || isRunning) return
     setScore(0)
+    setWorldScore(0)
     setSecondsLeft(difficultySeconds[difficulty])
     timerEndsAt.current = Date.now() + difficultySeconds[difficulty] * 1000
     setIsRunning(true)
@@ -223,6 +586,7 @@ function App() {
     setIsLocked(false)
     setSecondsLeft(difficultySeconds[difficulty])
     setScore(0)
+    commitWorldData({ ...worldData, points: worldData.points + 1 })
   }
 
   async function handleHypeClick() {
@@ -260,6 +624,121 @@ function App() {
     }
   }
 
+  function launchWorldZone(zone) {
+    if (zone === 'home') {
+      setWorldMap('inside')
+      setSelectedZone('map')
+      setDefenseMode(false)
+      const insideTask = tasks.find((task) => task.category === 'inside')
+      if (insideTask) setActiveTaskId(insideTask.id)
+      setWorldNotice('You’re back inside. Tap a room tile to decorate.')
+      return
+    }
+
+    setWorldMap('outside')
+    setSelectedZone(zone)
+    setWorldScore(0)
+    setWorldNotice('')
+    const outsideTask = tasks.find((task) => task.category === 'outside')
+    if (outsideTask) setActiveTaskId(outsideTask.id)
+  }
+
+  function handleWorldPointerMove(event) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    const position = (event.clientX - rect.left) / rect.width
+    event.currentTarget.dataset.playerX = String(Math.max(0.06, Math.min(0.94, position)))
+  }
+
+  function handleWorldPointerDown(event) {
+    const canvas = event.currentTarget
+    const rect = canvas.getBoundingClientRect()
+    const x = event.clientX - rect.left
+    const y = event.clientY - rect.top
+    const normalizedX = x / rect.width
+    const normalizedY = y / rect.height
+
+    if (worldMap === 'inside') {
+      if (defenseMode) {
+        const engine = worldEngineRef.current
+        const hazardIndex = engine.hazards.findIndex((hazard) => (
+          Math.hypot((hazard.x * rect.width) - x, (hazard.y * rect.height) - y) < 25
+        ))
+        if (hazardIndex >= 0) {
+          engine.hazards.splice(hazardIndex, 1)
+          setWorldScore((current) => current + 1)
+          setWorldNotice('Hazard cleared! Nice defense.')
+        }
+        return
+      }
+
+      const roomX = 30
+      const roomY = 30
+      const roomWidth = rect.width - 60
+      const roomHeight = rect.height - 60
+      if (x < roomX || x >= roomX + roomWidth || y < roomY || y >= roomY + roomHeight) return
+      const column = Math.floor((x - roomX) / (roomWidth / roomGrid.columns))
+      const row = Math.floor((y - roomY) / (roomHeight / roomGrid.rows))
+      const key = `${column}:${row}`
+      const existingItem = roomItems[key]
+      if (existingItem) {
+        const items = { ...worldData.items }
+        delete items[key]
+        commitWorldData({ ...worldData, points: worldData.points + 1, items })
+        setWorldNotice(`${existingItem} picked up. One point refunded.`)
+      } else if (points < 1) {
+        setWorldNotice('Complete and unlock a work chunk to earn a point for decorating.')
+      } else {
+        commitWorldData({
+          ...worldData,
+          points: worldData.points - 1,
+          items: { ...worldData.items, [key]: selectedRoomItem },
+        })
+        setWorldNotice(`${selectedRoomItem} placed. Tap it again to pick it up.`)
+      }
+      return
+    }
+
+    if (selectedZone !== 'map') return
+    if (normalizedY < 0.13 || normalizedY > 0.36) return
+    if (normalizedX >= 0.07 && normalizedX <= 0.31) launchWorldZone('car')
+    else if (normalizedX >= 0.37 && normalizedX <= 0.61) launchWorldZone('errand')
+    else if (normalizedX >= 0.69 && normalizedX <= 0.93) launchWorldZone('home')
+  }
+
+  const timerControls = (
+    <>
+      <div className="timer-row">
+        <div className="timer" aria-live="polite">
+          {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}
+          <small>{isRunning ? 'remaining' : 'on the clock'}</small>
+        </div>
+        <span className="score">Items caught: {score}</span>
+      </div>
+      <div className="control-row">
+        <div>
+          <label className="field-label" htmlFor="difficulty">Difficulty</label>
+          <select id="difficulty" value={difficulty} onChange={handleDifficultyChange} disabled={isRunning || isLocked}>
+            {Object.keys(difficultySeconds).map((level) => <option key={level}>{level}</option>)}
+          </select>
+        </div>
+        {isLocked ? (
+          <button type="button" className="quest-button unlock-button" onClick={handleUnlock}>
+            I Did My Chunk! (Unlock)
+          </button>
+        ) : (
+          <button type="button" className="quest-button" onClick={handleStart} disabled={isRunning || !activeTask}>
+            {isRunning ? 'Quest in progress…' : 'Start my chunk'}
+          </button>
+        )}
+      </div>
+      <p className="difficulty-note">
+        {difficulty === 'Easy'
+          ? 'Easy represents a 5-minute work chunk (or a short departure buffer for outside tasks). For this prototype, the timer is a quick 20 seconds so you can test the full loop.'
+          : `${difficulty} is a ${difficultySeconds[difficulty]}-second prototype work chunk. Use it as a short, focused step toward your task.`}
+      </p>
+    </>
+  )
+
   return (
     <main className="quest-app">
       <style>{`
@@ -279,6 +758,11 @@ function App() {
         .quest-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 26px; }
         .quest-kicker { color: #526bc1; font-size: .75rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 8px !important; }
         .quest-subtitle { max-width: 590px; margin-top: 10px !important; color: var(--muted); }
+        .header-actions { display: grid; justify-items: end; gap: 11px; }
+        .view-toggle, .world-tabs { display: inline-flex; gap: 3px; padding: 4px; background: #e9eef6; border-radius: 12px; }
+        .view-toggle button, .world-tabs button { border: 0; border-radius: 9px; padding: 8px 11px; color: #53647b; background: transparent; font: inherit; font-size: .82rem; font-weight: 750; cursor: pointer; }
+        .view-toggle button.selected, .world-tabs button.selected { color: #29488e; background: #fff; box-shadow: 0 1px 4px rgba(34, 55, 87, .12); }
+        .view-toggle button:focus-visible, .world-tabs button:focus-visible, .item-picker button:focus-visible, .zone-buttons button:focus-visible { outline: 3px solid rgba(66, 104, 213, .3); outline-offset: 2px; }
         .quest-badge { flex: 0 0 auto; border: 1px solid #dce5f0; border-radius: 999px; padding: 8px 13px; color: #4c6077; font-weight: 700; font-size: .8rem; background: white; }
         .quest-layout { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); gap: 20px; align-items: start; }
         .quest-card { padding: 22px; background: white; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 8px 26px rgba(37, 59, 86, .055); }
@@ -296,6 +780,36 @@ function App() {
         .task-name { display: block; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
         .task-kind { display: block; margin-top: 3px; color: var(--muted); font-size: .77rem; text-transform: capitalize; }
         .game-card { padding-bottom: 18px; }
+        .world-card { padding-bottom: 18px; }
+        .world-heading, .zone-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+        .world-heading .section-lead { margin-bottom: 0 !important; }
+        .points-pill { flex: 0 0 auto; border: 1px solid #f1dfb6; border-radius: 999px; padding: 6px 11px; color: #78551f; background: #fff8e9; font-size: .82rem; font-weight: 800; }
+        .world-tabs { margin-top: 17px; }
+        .world-instructions { margin: 14px 0 0 !important; color: var(--muted); font-size: .84rem; }
+        .world-canvas { display: block; width: 100%; height: 340px; margin-top: 10px; border: 1px solid #dce5ee; border-radius: 13px; cursor: crosshair; touch-action: none; }
+        .outside-map-canvas { cursor: pointer; }
+        .world-controls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 13px; }
+        .room-tools { min-width: 0; }
+        .room-tools .field-label { margin: 0 0 7px; }
+        .item-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+        .item-picker button { min-height: 36px; border: 1px solid #d9e1eb; border-radius: 9px; padding: 6px 10px; color: #43536a; background: #fff; font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer; }
+        .item-picker button.selected { border-color: #7d93dc; color: #3452aa; background: #eff3ff; }
+        .item-picker button:disabled { opacity: .5; cursor: not-allowed; }
+        .defense-button { background: #be5d4c; white-space: nowrap; }
+        .defense-button:hover:not(:disabled) { background: #a74a3b; }
+        .defense-button.active { background: #315d4c; }
+        .world-score { margin-top: 11px !important; color: #53647b; font-size: .82rem; font-weight: 700; }
+        .world-notice { margin-top: 6px !important; color: #315d4c; font-size: .82rem; }
+        .storage-warning { margin-top: 9px !important; padding: 9px 11px; border-radius: 9px; color: #8a4c24; background: #fff3e5; font-size: .8rem; }
+        .zone-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
+        .zone-buttons button { min-width: 0; display: grid; gap: 3px; padding: 10px; text-align: left; border: 1px solid #dce5ee; border-radius: 10px; color: #33465a; background: #fbfcfe; font: inherit; cursor: pointer; }
+        .zone-buttons button:hover { border-color: #a7b9df; background: #f5f7ff; }
+        .zone-buttons strong { font-size: .86rem; }
+        .zone-buttons span { color: var(--muted); font-size: .73rem; }
+        .zone-title-row { margin-top: 15px; align-items: center; }
+        .zone-title-row h3 { margin: 0; font-size: 1.05rem; }
+        .zone-title-row .world-instructions { margin-top: 3px !important; }
+        .back-button { flex: 0 0 auto; border: 1px solid #d9e1eb; border-radius: 9px; padding: 7px 10px; color: #4a5d76; background: white; font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; }
         .game-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
         .mode-pill { border-radius: 999px; padding: 5px 10px; color: #415a9e; background: #edf2ff; font-size: .75rem; font-weight: 800; white-space: nowrap; }
         .game-canvas { display: block; width: 100%; height: 260px; margin-top: 14px; border: 1px solid #dce5ee; border-radius: 13px; touch-action: none; cursor: crosshair; }
@@ -329,6 +843,7 @@ function App() {
           .task-card { grid-row: auto; }
           .hype-card { grid-column: auto; }
           .quest-header { margin-bottom: 19px; }
+          .header-actions { justify-items: start; }
         }
         @media (max-width: 480px) {
           .quest-header { display: block; }
@@ -336,8 +851,17 @@ function App() {
           .quest-card { padding: 17px; border-radius: 15px; }
           .add-row { grid-template-columns: 1fr; }
           .game-canvas { height: 220px; }
+          .world-canvas { height: 280px; }
           .timer-row { align-items: flex-end; }
           .control-row { grid-template-columns: 1fr; }
+          .quest-header { display: block; }
+          .header-actions { margin-top: 15px; }
+          .view-toggle { width: 100%; }
+          .view-toggle button { flex: 1; }
+          .world-controls { align-items: stretch; flex-direction: column; }
+          .defense-button { width: 100%; }
+          .zone-buttons { grid-template-columns: 1fr; }
+          .zone-buttons button { display: flex; justify-content: space-between; align-items: center; gap: 9px; }
           .hype-card { display: block; }
           .hype-button { width: 100%; margin-top: 15px; }
         }
@@ -349,7 +873,13 @@ function App() {
           <h1>Procrastination Quest</h1>
           <p className="quest-subtitle">Pick a task, play a quick round, and make a little progress. No perfection required.</p>
         </div>
-        <span className="quest-badge">Your next small win awaits</span>
+        <div className="header-actions">
+          <div className="view-toggle" role="group" aria-label="Game view">
+            <button type="button" className={view === 'minigame' ? 'selected' : ''} aria-pressed={view === 'minigame'} onClick={() => setView('minigame')}>Minigame View</button>
+            <button type="button" className={view === 'world' ? 'selected' : ''} aria-pressed={view === 'world'} onClick={() => setView('world')}>Top-Down World</button>
+          </div>
+          <span className="quest-badge">Your next small win awaits</span>
+        </div>
       </header>
 
       <div className="quest-layout">
@@ -400,6 +930,155 @@ function App() {
           </ul>
         </section>
 
+        {view === 'world' && (
+          <section className="quest-card world-card" aria-labelledby="world-heading">
+            <div className="world-heading">
+              <div>
+                <h2 id="world-heading">Top-Down World</h2>
+                <p className="section-lead">Explore your home base and head out on a small quest.</p>
+              </div>
+              <span className="points-pill" aria-live="polite">✨ {points} {points === 1 ? 'point' : 'points'}</span>
+            </div>
+
+            <div className="world-tabs" role="group" aria-label="World map">
+              <button
+                type="button"
+                className={worldMap === 'inside' ? 'selected' : ''}
+                aria-pressed={worldMap === 'inside'}
+                onClick={() => { setWorldMap('inside'); setSelectedZone('map') }}
+              >
+                Inside House
+              </button>
+              <button
+                type="button"
+                className={worldMap === 'outside' ? 'selected' : ''}
+                aria-pressed={worldMap === 'outside'}
+                onClick={() => { setWorldMap('outside'); setSelectedZone('map') }}
+              >
+                Outside Map
+              </button>
+            </div>
+
+            {worldMap === 'inside' ? (
+              <>
+                <p className="world-instructions">
+                  {defenseMode
+                    ? 'Defense mode is active: click or tap the incoming red hazards before they reach the room center.'
+                    : 'Choose an item, then tap a room tile to place it for 1 point. Tap a placed item to pick it up and refund the point.'}
+                </p>
+                <div className="canvas-locked">
+                  <canvas
+                    ref={worldCanvasRef}
+                    className="world-canvas"
+                    onPointerMove={handleWorldPointerMove}
+                    onPointerDown={handleWorldPointerDown}
+                    aria-label="Top-down house room grid. Place room items or clear hazards in defense mode."
+                    role="img"
+                  >
+                    Your browser does not support HTML5 Canvas.
+                  </canvas>
+                  {isLocked && (
+                    <div className="canvas-overlay" role="status">
+                      <strong>Chunk complete!</strong>
+                      <span>Gameplay is paused. Unlock when you’re ready for another chunk.</span>
+                    </div>
+                  )}
+                </div>
+                <div className="world-controls">
+                  <div className="room-tools">
+                    <span className="field-label">Place an item · 1 point</span>
+                    <div className="item-picker" role="group" aria-label="Room item to place">
+                      {roomItemNames.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          className={selectedRoomItem === item ? 'selected' : ''}
+                          aria-pressed={selectedRoomItem === item}
+                          onClick={() => setSelectedRoomItem(item)}
+                          disabled={isRunning}
+                        >
+                          {item}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`quest-button defense-button${defenseMode ? ' active' : ''}`}
+                    aria-pressed={defenseMode}
+                    onClick={() => { setDefenseMode((enabled) => !enabled); setWorldScore(0); setWorldNotice('') }}
+                  >
+                    {defenseMode ? 'End Barricade / Defense' : 'Barricade / Defense'}
+                  </button>
+                </div>
+                <p className="world-score">{defenseMode ? `Hazards cleared: ${worldScore}` : 'Earn points by unlocking completed work chunks.'}</p>
+                {worldNotice && <p className="world-notice" role="status">{worldNotice}</p>}
+              </>
+            ) : (
+              <>
+                {selectedZone === 'map' ? (
+                  <>
+                    <p className="world-instructions">Choose a place on the map or use a destination button below.</p>
+                    <canvas
+                      ref={worldCanvasRef}
+                      className="world-canvas outside-map-canvas"
+                      onPointerDown={handleWorldPointerDown}
+                      aria-label="Outside map with Car, Errand Stop, and Home Door destinations."
+                      role="img"
+                    >
+                      Your browser does not support HTML5 Canvas.
+                    </canvas>
+                    <div className="zone-buttons">
+                      <button type="button" onClick={() => launchWorldZone('car')}><strong>🚗 Car</strong><span>Driving Minigame</span></button>
+                      <button type="button" onClick={() => launchWorldZone('errand')}><strong>🛒 Errand Stop</strong><span>Cart Dash</span></button>
+                      <button type="button" onClick={() => launchWorldZone('home')}><strong>🏠 Home Door</strong><span>Return Inside</span></button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="zone-title-row">
+                      <div>
+                        <h3>{selectedZone === 'car' ? '🚗 Driving Minigame' : '🛒 Cart Dash'}</h3>
+                        <p className="world-instructions">
+                          {isRunning
+                            ? selectedZone === 'car' ? 'Steer with your mouse or finger and dodge the incoming road hazards.' : 'Steer your cart to catch the falling groceries.'
+                            : 'Start your chunk below to begin. Steer with your mouse or finger.'}
+                        </p>
+                      </div>
+                      <button type="button" className="back-button" onClick={() => setSelectedZone('map')}>← Map</button>
+                    </div>
+                    <div className="canvas-locked">
+                      <canvas
+                        ref={worldCanvasRef}
+                        className="world-canvas"
+                        onPointerMove={handleWorldPointerMove}
+                        onPointerDown={handleWorldPointerMove}
+                        aria-label={selectedZone === 'car' ? 'Top-down driving minigame. Steer to avoid road hazards.' : 'Top-down Cart Dash. Steer to catch falling groceries.'}
+                        role="img"
+                      >
+                        Your browser does not support HTML5 Canvas.
+                      </canvas>
+                      {isLocked && (
+                        <div className="canvas-overlay" role="status">
+                          <strong>Chunk complete!</strong>
+                          <span>Gameplay is paused. Unlock when you’re ready for another chunk.</span>
+                        </div>
+                      )}
+                    </div>
+                    <p className="world-score">
+                      {selectedZone === 'car' ? 'Keep clear of the road hazards.' : `Groceries caught: ${worldScore}`}
+                    </p>
+                  </>
+                )}
+                {worldNotice && <p className="world-notice" role="status">{worldNotice}</p>}
+              </>
+            )}
+            {storageError && <p className="storage-warning" role="status">{storageError}</p>}
+            {worldData.error && <p className="storage-warning" role="status">{worldData.error}</p>}
+            {timerControls}
+          </section>
+        )}
+        {view === 'minigame' && (
         <section className="quest-card game-card" aria-labelledby="game-heading">
           <div className="game-title-row">
             <div>
@@ -437,37 +1116,9 @@ function App() {
               : 'Move your bin with your mouse or finger to catch the falling clutter.'}
           </p>
 
-          <div className="timer-row">
-            <div className="timer" aria-live="polite">
-              {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}
-              <small>{isRunning ? 'remaining' : 'on the clock'}</small>
-            </div>
-            <span className="score">Items caught: {score}</span>
-          </div>
-
-          <div className="control-row">
-            <div>
-              <label className="field-label" htmlFor="difficulty">Difficulty</label>
-              <select id="difficulty" value={difficulty} onChange={handleDifficultyChange} disabled={isRunning || isLocked}>
-                {Object.keys(difficultySeconds).map((level) => <option key={level}>{level}</option>)}
-              </select>
-            </div>
-            {isLocked ? (
-              <button type="button" className="quest-button unlock-button" onClick={handleUnlock}>
-                I Did My Chunk! (Unlock)
-              </button>
-            ) : (
-              <button type="button" className="quest-button" onClick={handleStart} disabled={isRunning || !activeTask}>
-                {isRunning ? 'Quest in progress…' : 'Start my chunk'}
-              </button>
-            )}
-          </div>
-          <p className="difficulty-note">
-            {difficulty === 'Easy'
-              ? 'Easy represents a 5-minute work chunk (or a short departure buffer for outside tasks). For this prototype, the timer is a quick 20 seconds so you can test the full loop.'
-              : `${difficulty} is a ${difficultySeconds[difficulty]}-second prototype work chunk. Use it as a short, focused step toward your task.`}
-          </p>
+          {timerControls}
         </section>
+        )}
 
         <section className="quest-card hype-card" aria-labelledby="hype-heading">
           <div>
