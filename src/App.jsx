@@ -11,6 +11,7 @@ import {
   ROOM_ITEM_COSTS as roomItemCosts,
   ROOM_ITEM_NAMES as roomItemNames,
   makeEmptyHouseRooms,
+  roomMetrics,
   screenToGrid,
 } from './isoWorld.js'
 
@@ -202,7 +203,9 @@ function App() {
   const [loungeMessage, setLoungeMessage] = useState('')
   const [view, setView] = useState('minigame')
   const [worldMap, setWorldMap] = useState(worldData.map)
-  const [currentRoom, setCurrentRoom] = useState(worldData.currentRoom || 'living')
+  const [currentRoom, setCurrentRoom] = useState(
+    HOUSE_ROOM_IDS.includes(worldData.currentRoom) ? worldData.currentRoom : 'living',
+  )
   const [selectedZone, setSelectedZone] = useState(worldData.zone)
   const [selectedRoomItem, setSelectedRoomItem] = useState('Walk')
   const [selectedItemColor, setSelectedItemColor] = useState('#626d79')
