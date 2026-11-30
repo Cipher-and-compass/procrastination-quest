@@ -121,6 +121,7 @@ export const HOUSE_ROOMS = {
     wallLight: '#c69a6d',
     spots: [
       { id: 'quest-board', col: 7, row: 1, title: 'Desk / Quest Board', action: 'Open your quests and choose a focused work chunk.' },
+      { id: 'work-laptop', col: 9, row: 1, title: 'Work Laptop', action: 'Press E / Tap to launch the Work Side-Scroller.' },
       { id: 'pet', col: 2, row: 6, title: 'Pet Corner', action: 'Cheer up your companion for a morale boost.' },
       { id: 'build', col: 11, row: 8, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
     ],

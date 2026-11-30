@@ -393,10 +393,12 @@ function App() {
     setCurrentRoom('living')
     setSelectedZone('map')
     setActiveDrawer('')
+    setWorldInteraction(null)
     setWorkGameOpen(true)
     engine.roomId = 'living'
     engine.player = { col: 7.5, row: 5.5 }
     engine.path = []
+    engine.activeSpot = null
     engine.scene = 'inside:room:living'
     commitWorldData({ ...currentWorldData, currentRoom: 'living', map: 'inside', zone: 'map' })
   }
@@ -1481,6 +1483,7 @@ function App() {
         context.textAlign = 'center'
         context.textBaseline = 'middle'
         const icon = spot.id === 'quest-board' ? '📋'
+          : spot.id === 'work-laptop' ? '💻'
           : spot.id === 'pet' ? '🐾'
           : spot.id === 'closet' ? '🚪'
             : spot.id === 'build' ? '🛠️'
@@ -1492,6 +1495,11 @@ function App() {
         context.font = 'bold 9px system-ui'
         context.fillStyle = '#263746'
         context.fillText(spot.title, spotX, point.y + 8)
+        if (spot.id === 'work-laptop') {
+          context.font = 'bold 8px system-ui'
+          context.fillStyle = isActive ? '#29488e' : '#53647b'
+          context.fillText('[E / Tap] Work Side-Scroller', spotX, point.y + 19)
+        }
       })
 
       if (animateDefense && inside) {
@@ -2269,6 +2277,10 @@ function App() {
     })
     if (hitSpot) {
       setWorldInteraction(hitSpot)
+      if (hitSpot.id === 'work-laptop') {
+        launchWorkGame()
+        return
+      }
       if (hitSpot.id === 'quest-board') setActiveDrawer('quests')
       if (hitSpot.id === 'pet' || hitSpot.id === 'closet') setActiveDrawer('pet-villain')
       if (hitSpot.id === 'build') {
@@ -2475,6 +2487,8 @@ function App() {
       setWorldNotice(`A calming pause helped. Morale +${morale - worldData.morale} (${morale}/100).`)
     } else if (worldInteraction.id === 'prep-counter') {
       setWorldNotice('Prep Counter checked. Pick one small ingredient-sized step and get started.')
+    } else if (worldInteraction.id === 'work-laptop') {
+      launchWorkGame()
     } else if (worldInteraction.id === 'car' || worldInteraction.id === 'errand') {
       launchWorldZone(worldInteraction.id)
     } else if (worldInteraction.id === 'front-door') {
@@ -2555,6 +2569,8 @@ function App() {
           .hud-timer { background:#edf2ff; color:#29488e; font-variant-numeric:tabular-nums; }
           .hud-button { min-height:40px; border:1px solid #dce4ef; border-radius:11px; padding:7px 10px; color:#33465a; background:#fff; font:inherit; font-size:.8rem; font-weight:800; white-space:nowrap; cursor:pointer; }
           .hud-button:hover,.hud-button.active { border-color:#879bdd; background:#f0f3ff; color:#29488e; }
+          .hud-button.work-shortcut { border-color:#b9daca; color:#17654d; background:#effaf4; }
+          .hud-button.work-shortcut:hover { border-color:#75b995; background:#e2f5eb; }
           .world-room-tabs { position:absolute; z-index:5; top:82px; left:50%; transform:translateX(-50%); display:flex; gap:5px; max-width:calc(100% - 24px); padding:5px; border-radius:13px; background:rgba(255,255,255,.82); box-shadow:0 5px 20px rgba(17,31,43,.13); }
           .world-room-tabs button { border:0; border-radius:9px; padding:7px 11px; color:#53647b; background:transparent; font:inherit; font-size:.78rem; font-weight:750; white-space:nowrap; cursor:pointer; }
           .world-room-tabs button.selected { color:#29488e; background:#fff; box-shadow:0 1px 5px rgba(34,55,87,.16); }
@@ -2666,6 +2682,7 @@ function App() {
           {isRunning && <span className="hud-timer">⏱ {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:{String(secondsLeft % 60).padStart(2, '0')}</span>}
           {followSeconds > 0 && !companion.isHiding && <span className="hud-timer">🐾 {followSeconds}s</span>}
           <button type="button" className={`hud-button${activeDrawer === 'quests' ? ' active' : ''}`} onClick={() => setActiveDrawer('quests')}>📋 Quests</button>
+          <button type="button" className="hud-button work-shortcut" onClick={launchWorkGame}>⚡ Work Quest</button>
           {worldMap === 'inside' && (
             <button
               type="button"
@@ -3325,7 +3342,7 @@ function App() {
                       <p>{worldInteraction.action} <span className="interaction-hint">Press E or tap to interact.</span></p>
                     </div>
                     <button type="button" className="quest-button interaction-button" onClick={handleWorldInteraction}>
-                      {worldInteraction.id === 'build' ? 'E / Tap · Build' : worldInteraction.id === 'closet' ? 'E / Tap · Inspect Closet' : worldInteraction.id === 'pet' ? 'E / Tap · Cheer Pet' : worldInteraction.id === 'self-care' ? 'E / Tap · Self-Care' : worldInteraction.id === 'prep-counter' ? 'E / Tap · Check Counter' : worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : worldMap === 'inside' ? 'E / Tap · Step Outside' : 'E / Tap · Go Inside'}
+                      {worldInteraction.id === 'work-laptop' ? 'E / Tap · Work Side-Scroller' : worldInteraction.id === 'build' ? 'E / Tap · Build' : worldInteraction.id === 'closet' ? 'E / Tap · Inspect Closet' : worldInteraction.id === 'pet' ? 'E / Tap · Cheer Pet' : worldInteraction.id === 'self-care' ? 'E / Tap · Self-Care' : worldInteraction.id === 'prep-counter' ? 'E / Tap · Check Counter' : worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : worldMap === 'inside' ? 'E / Tap · Step Outside' : 'E / Tap · Go Inside'}
                     </button>
                   </div>
                 )}
@@ -3425,7 +3442,7 @@ function App() {
                           <p>{worldInteraction.action} <span className="interaction-hint">Press E or tap to interact.</span></p>
                         </div>
                         <button type="button" className="quest-button interaction-button" onClick={handleWorldInteraction}>
-                          {worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : 'E / Tap · Go Inside'}
+                          {worldInteraction.id === 'work-laptop' ? 'E / Tap · Work Side-Scroller' : worldInteraction.id === 'car' ? 'E / Tap · Drive Car' : worldInteraction.id === 'errand' ? 'E / Tap · Start Errand' : 'E / Tap · Go Inside'}
                         </button>
                       </div>
                     )}
