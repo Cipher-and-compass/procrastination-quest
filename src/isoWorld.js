@@ -5,6 +5,22 @@ export const ROOM_ITEM_NAMES = ['Rug', 'Desk', 'Plant', 'Barricade']
 export const ROOM_ITEM_COSTS = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
 export const BARRICADE_DURABILITY = 3
 export const BARRICADE_REPAIR_COST = 5
+export const BOSS_BOOSTERS = [
+  { type: 'focus-shield', name: 'Focus Shield', effect: 'Absorbs the next 2 boss hits', hotkey: '1' },
+  { type: 'overdrive-spark', name: 'Overdrive Spark', effect: '2x player and pet damage for 10 seconds', hotkey: '2' },
+  { type: 'barricade-patch', name: 'Barricade Patch', effect: 'Restores +2 durability to placed barricades', hotkey: '3' },
+  { type: 'pet-rally-treat', name: 'Pet Rally Treat', effect: 'Supercharges your active pet for this fight', hotkey: '4' },
+]
+export const normalizeBoosters = (source) => {
+  const counts = new Map()
+  if (!Array.isArray(source)) return BOSS_BOOSTERS.map(({ type }) => ({ type, count: 0 }))
+  source.forEach((entry) => {
+    if (!BOSS_BOOSTERS.some((booster) => booster.type === entry?.type)) return
+    const count = Number.isInteger(entry.count) ? Math.max(0, Math.min(9999, entry.count)) : 0
+    counts.set(entry.type, Math.min(9999, (counts.get(entry.type) || 0) + count))
+  })
+  return BOSS_BOOSTERS.map(({ type }) => ({ type, count: counts.get(type) || 0 }))
+}
 export const ROOM_FURNITURE = {
   living: [
     { id: 'couch', kind: 'couch', col: 3, row: 3, columns: 4, rows: 2 },

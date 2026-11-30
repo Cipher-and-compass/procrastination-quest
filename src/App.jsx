@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BARRICADE_DURABILITY,
   BARRICADE_REPAIR_COST,
+  BOSS_BOOSTERS,
   findWalkPath,
   gridToScreen,
   HOUSE_ROOM_IDS,
@@ -17,10 +18,12 @@ import {
   STARTER_PETS,
   makeDefaultCompanion,
   makeEmptyHouseRooms,
+  normalizeBoosters,
   outsideMetrics,
   roomMetrics,
   screenToGrid,
 } from './isoWorld.js'
+import WorkSideScroller from './workSideScroller.js'
 
 const difficultySeconds = {
   Easy: 20,
@@ -147,7 +150,7 @@ function normalizeRoomItems(source, roomId) {
       type,
       color: itemColor(raw),
       ...(type === 'Barricade'
-        ? { durability: Number.isInteger(raw?.durability) ? Math.max(0, Math.min(BARRICADE_DURABILITY, raw.durability)) : BARRICADE_DURABILITY }
+        ? { durability: Number.isInteger(raw?.durability) ? Math.max(0, Math.min(BARRICADE_DURABILITY + 2, raw.durability)) : BARRICADE_DURABILITY }
         : {}),
     }]]
   }))
@@ -166,6 +169,7 @@ function readWorldSave() {
         morale: 70,
         companion: makeDefaultCompanion(),
         closetThreat: 0,
+        boosters: normalizeBoosters([]),
         boosterSlots: [null, null, null],
         victoryBadges: [],
         error: '',
@@ -201,6 +205,7 @@ function readWorldSave() {
       morale: companion.mood,
       companion,
       closetThreat: Number.isFinite(parsed.closetThreat) ? Math.max(0, Math.min(100, Math.round(parsed.closetThreat))) : 0,
+      boosters: normalizeBoosters(parsed.boosters),
       boosterSlots: Array.isArray(parsed.boosterSlots)
         ? Array.from({ length: 3 }, (_, index) => ['focus-spark', 'calm-shield', 'pet-treat'].includes(parsed.boosterSlots[index]) ? parsed.boosterSlots[index] : null)
         : [null, null, null],
@@ -219,6 +224,7 @@ function readWorldSave() {
       morale: 70,
       companion: makeDefaultCompanion(),
       closetThreat: 0,
+      boosters: normalizeBoosters([]),
       boosterSlots: [null, null, null],
       victoryBadges: [],
       error: 'Saved world data could not be loaded. This session can still be played, but changes will not overwrite the saved data.',
@@ -238,7 +244,7 @@ function readTaskSave() {
       && task.id > 0
       && typeof task.title === 'string'
       && task.title.trim().length > 0
-      && ['inside', 'outside'].includes(task.category)
+      && ['inside', 'outside', 'work'].includes(task.category)
     )).map((task) => ({ ...task, title: task.title.trim().slice(0, 100) }))
     return validTasks.length ? validTasks : initialTasks
   } catch {
@@ -276,6 +282,7 @@ function App() {
   const [worldNotice, setWorldNotice] = useState('')
   const [worldInteraction, setWorldInteraction] = useState(null)
   const [activeDrawer, setActiveDrawer] = useState('')
+  const [workGameOpen, setWorkGameOpen] = useState(false)
   const [storageError, setStorageError] = useState('')
   const [taskStorageError, setTaskStorageError] = useState('')
   const [petClock, setPetClock] = useState(Date.now)
@@ -307,6 +314,7 @@ function App() {
 
   const activeTask = tasks.find((task) => task.id === activeTaskId)
   const mode = activeTask?.category === 'outside' ? 'outside' : 'inside'
+  const workDifficulty = difficulty === 'Hard' ? 'deep' : difficulty === 'Medium' ? 'medium' : 'short'
   const points = Number.isFinite(worldData?.points) ? Math.max(0, worldData.points) : 0
   const roomItems = worldData?.rooms?.[currentRoom]?.items
     && typeof worldData.rooms[currentRoom].items === 'object'
@@ -328,6 +336,7 @@ function App() {
         morale: nextData.morale,
         companion: nextData.companion,
         closetThreat: nextData.closetThreat,
+        boosters: normalizeBoosters(nextData.boosters),
         boosterSlots: nextData.boosterSlots,
         victoryBadges: nextData.victoryBadges,
       }))
@@ -376,6 +385,76 @@ function App() {
     setWorldNotice(message)
   }, [persistCompanion])
 
+  function launchWorkGame() {
+    const currentWorldData = worldDataRef.current
+    const engine = worldEngineRef.current
+    setView('world')
+    setWorldMap('inside')
+    setCurrentRoom('living')
+    setSelectedZone('map')
+    setActiveDrawer('')
+    setWorkGameOpen(true)
+    engine.roomId = 'living'
+    engine.player = { col: 7.5, row: 5.5 }
+    engine.path = []
+    engine.scene = 'inside:room:living'
+    commitWorldData({ ...currentWorldData, currentRoom: 'living', map: 'inside', zone: 'map' })
+  }
+
+  const collectWorkLoot = useCallback((type, bonusPoints) => {
+    const currentWorldData = worldDataRef.current
+    const boosters = normalizeBoosters(currentWorldData.boosters).map((booster) => (
+      booster.type === type ? { ...booster, count: booster.count + 1 } : booster
+    ))
+    commitWorldData({
+      ...currentWorldData,
+      points: currentWorldData.points + bonusPoints,
+      boosters,
+    })
+    const booster = BOSS_BOOSTERS.find((entry) => entry.type === type)
+    setWorldNotice(`Collected ${booster?.name || 'a booster'} · +${bonusPoints} World Points.`)
+  }, [commitWorldData])
+
+  const finishWorkStage = useCallback((bonusPoints) => {
+    const currentWorldData = worldDataRef.current
+    commitWorldData({ ...currentWorldData, points: currentWorldData.points + bonusPoints })
+    setWorldNotice(`Work Side-Scroller cleared · +${bonusPoints} World Points!`)
+  }, [commitWorldData])
+
+  const activateBossBooster = useCallback((index) => {
+    const booster = BOSS_BOOSTERS[index]
+    const currentWorldData = worldDataRef.current
+    const inventory = normalizeBoosters(currentWorldData.boosters)
+    const stored = inventory.find((entry) => entry.type === booster?.type)
+    const boss = worldEngineRef.current.boss
+    if (!booster || !boss || boss.ended || !stored?.count) return
+    if (booster.type === 'pet-rally-treat' && currentWorldData.companion?.isHiding) {
+      setWorldNotice('Your companion is hiding and cannot use a Pet Rally Treat right now.')
+      return
+    }
+
+    const boosters = inventory.map((entry) => (
+      entry.type === booster.type ? { ...entry, count: entry.count - 1 } : entry
+    ))
+    if (booster.type === 'focus-shield') boss.focusShieldHits = 2
+    if (booster.type === 'overdrive-spark') boss.overdriveUntil = Date.now() + 10_000
+    if (booster.type === 'pet-rally-treat') boss.petRally = true
+    const updates = {}
+    if (booster.type === 'barricade-patch') {
+      updates.rooms = Object.fromEntries(HOUSE_ROOM_IDS.map((roomId) => {
+        const room = currentWorldData.rooms[roomId]
+        const items = Object.fromEntries(Object.entries(room.items).map(([key, item]) => {
+          if (itemType(item) !== 'Barricade') return [key, item]
+          const durability = Number.isInteger(item.durability) ? item.durability : BARRICADE_DURABILITY
+          return [key, { ...item, durability: Math.min(BARRICADE_DURABILITY + 2, durability + 2) }]
+        }))
+        return [roomId, { ...room, items }]
+      }))
+    }
+    commitWorldData({ ...currentWorldData, ...updates, boosters })
+    setWorldNotice(`${booster.name} activated: ${booster.effect}.`)
+  }, [commitWorldData])
+
   function launchBossFight() {
     const threat = Math.max(0, Math.min(100, worldData.closetThreat || 0))
     const engine = worldEngineRef.current
@@ -401,6 +480,10 @@ function App() {
       lastPlayerShot: 0,
       lastBossShot: 0,
       lastHitAt: 0,
+      lastPetAttackAt: 0,
+      focusShieldHits: 0,
+      overdriveUntil: 0,
+      petRally: false,
       ended: false,
       won: false,
       fireRequested: false,
@@ -1563,7 +1646,8 @@ function App() {
         boss.fireRequested = false
         const boosted = worldData.companion?.buff === 'boss-attack' && worldData.companion.buffUntil > Date.now()
         const focusBoost = (worldData.boosterSlots || []).filter((slot) => slot === 'focus-spark').length * 5
-        boss.playerShots.push({ x: boss.player.x, y: boss.player.y - 0.04, dy: -0.95, damage: (boosted ? 12.5 : 10) + focusBoost })
+        const damageMultiplier = boss.overdriveUntil > Date.now() ? 2 : 1
+        boss.playerShots.push({ x: boss.player.x, y: boss.player.y - 0.04, dy: -0.95, damage: ((boosted ? 12.5 : 10) + focusBoost) * damageMultiplier })
       }
       if (timestamp - boss.lastBossShot > 950) {
         boss.lastBossShot = timestamp
@@ -1610,8 +1694,13 @@ function App() {
           && timestamp - boss.lastHitAt > 700
         ) {
           boss.lastHitAt = timestamp
-          boss.playerHp = Math.max(0, boss.playerHp - 12)
-          setWorldNotice(`The villain struck you. ${boss.playerHp} health remains.`)
+          if (boss.focusShieldHits > 0) {
+            boss.focusShieldHits -= 1
+            setWorldNotice(`Focus Shield absorbed a hit (${boss.focusShieldHits} charge${boss.focusShieldHits === 1 ? '' : 's'} left).`)
+          } else {
+            boss.playerHp = Math.max(0, boss.playerHp - 12)
+            setWorldNotice(`The villain struck you. ${boss.playerHp} health remains.`)
+          }
           return false
         }
         return shot.x > -0.1 && shot.x < 1.1 && shot.y > -0.1 && shot.y < 1.1
@@ -1620,7 +1709,8 @@ function App() {
       if (!companion.isHiding && timestamp - (boss.lastPetAttackAt || 0) > 1100) {
         boss.lastPetAttackAt = timestamp
         const treatBoost = (worldData.boosterSlots || []).filter((slot) => slot === 'pet-treat').length * 4
-        boss.hp = Math.max(0, boss.hp - 4 - treatBoost)
+        const petMultiplier = (boss.petRally ? 3 : 1) * (boss.overdriveUntil > Date.now() ? 2 : 1)
+        boss.hp = Math.max(0, boss.hp - (4 + treatBoost) * petMultiplier)
       }
       if (boss.hp <= 0) {
         boss.ended = true
@@ -1889,6 +1979,11 @@ function App() {
         worldActionRef.current?.()
         return
       }
+      if (selectedZone === 'boss' && /^[1-4]$/.test(event.key)) {
+        event.preventDefault()
+        activateBossBooster(Number(event.key) - 1)
+        return
+      }
       if (target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
 
       if (selectedZone === 'boss') {
@@ -1934,7 +2029,7 @@ function App() {
       window.removeEventListener('blur', clearKeys)
       clearKeys()
     }
-  }, [view, worldMap, selectedZone, isRunning, isLocked])
+  }, [view, worldMap, selectedZone, isRunning, isLocked, activateBossBooster])
 
   useEffect(() => {
     if (view !== 'world') return undefined
@@ -2013,6 +2108,7 @@ function App() {
       points: worldData.points + worldPointsPerUnlock,
       closetThreat: Math.max(0, (worldData.closetThreat || 0) - 15),
     })
+    if (activeTask?.category === 'work') launchWorkGame()
   }
 
   async function handleHypeClick() {
@@ -2437,6 +2533,7 @@ function App() {
     ), 0)
     const villainThreat = Math.max(0, Math.min(100, worldData.closetThreat || 0))
     const companion = worldData.companion || makeDefaultCompanion()
+    const collectedBoosters = normalizeBoosters(worldData.boosters)
     const followSeconds = companion.followUntil > petClock
       ? Math.ceil((companion.followUntil - petClock) / 1000)
       : 0
@@ -2492,6 +2589,8 @@ function App() {
           .booster-slot { display:grid; grid-template-columns:58px minmax(0,1fr); align-items:center; gap:7px; color:#53647b; font-size:.78rem; font-weight:750; }
           .boss-panel { width:min(820px,100%); }
           .boss-controls { color:#53647b; font-size:.8rem; }
+          .boss-booster-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; margin:9px 0; }
+          .boss-booster-actions .quest-button { width:100%; min-width:0; padding:8px; font-size:.76rem; }
           .world-shell .quest-app input,.world-shell .quest-app select { width:100%; min-height:42px; border:1px solid #d5deea; border-radius:10px; padding:8px 11px; background:#fff; color:#223246; font:inherit; }
           .world-shell .field-label { display:block; margin:11px 0 5px; color:#435269; font-size:.8rem; font-weight:750; }
           .world-shell .quest-button { display:inline-flex; min-height:42px; justify-content:center; align-items:center; border:0; border-radius:10px; padding:9px 14px; color:#fff; background:#4268d5; font:inherit; font-weight:800; cursor:pointer; }
@@ -2531,6 +2630,7 @@ function App() {
             .world-panel.drawer { width:100%; height:min(84svh,820px); align-self:end; justify-self:center; margin:0; border-radius:20px 20px 0 0; }
             .world-shell .add-row { grid-template-columns:1fr; }
             .world-shell .control-row { grid-template-columns:1fr; }
+            .boss-booster-actions { grid-template-columns:1fr; }
             .world-message { bottom:13px; }
           }
           @media(max-width:430px) {
@@ -2649,13 +2749,13 @@ function App() {
               {activeDrawer === 'quests' ? (
                 <>
                   <h2 id="world-panel-heading">Quests &amp; Timer</h2>
-                  <p>Choose an inside or outside task and take one focused chunk.</p>
+                  <p>Choose an inside, outside, or work task and take one focused chunk.</p>
                   <div className="panel-section">
                     <form onSubmit={handleAddTask}>
                       <label className="field-label" htmlFor="drawer-task-title">Add a task</label>
                       <div className="add-row">
                         <input id="drawer-task-title" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="e.g. Clear the kitchen counter" maxLength={100} />
-                        <select aria-label="Task category" value={taskCategory} onChange={(event) => setTaskCategory(event.target.value)}><option value="inside">Inside</option><option value="outside">Outside</option></select>
+                        <select aria-label="Task category" value={taskCategory} onChange={(event) => setTaskCategory(event.target.value)}><option value="inside">Inside</option><option value="outside">Outside</option><option value="work">Work</option></select>
                       </div>
                       <button className="quest-button" type="submit" style={{ width:'100%', marginTop:8 }}>Add task</button>
                     </form>
@@ -2664,12 +2764,13 @@ function App() {
                       {tasks.map((task) => (
                         <li key={task.id}>
                           <button type="button" className={`task-choice${activeTaskId === task.id ? ' active' : ''}`} onClick={() => setActiveTaskId(task.id)} aria-pressed={activeTaskId === task.id} disabled={isRunning}>
-                            <span aria-hidden="true">{task.category === 'outside' ? '🛍️' : '🏠'}</span>
+                            <span aria-hidden="true">{task.category === 'outside' ? '🛍️' : task.category === 'work' ? '💻' : '🏠'}</span>
                             <span><span className="task-name">{task.title}</span><span className="task-kind">{task.category} task</span></span>
                           </button>
                         </li>
                       ))}
                     </ul>
+                    <button type="button" className="quest-button unlock-button" style={{ width:'100%', marginTop:10 }} onClick={launchWorkGame}>⚡ Launch Work Side-Scroller</button>
                     {taskStorageError && <p className="storage-warning" role="status">{taskStorageError}</p>}
                   </div>
                   <div className="panel-section">
@@ -2759,12 +2860,22 @@ function App() {
                     )}
                   </div>
                   <div className="panel-section">
-                    <strong>🚪 Closet Villain</strong>
+                    <strong>🚪 Closet Villain · Boss Prep</strong>
                     <p>Closet Threat: <b>{villainThreat}%</b>. {barricadeCount} active barricade{barricadeCount === 1 ? '' : 's'} across your house. A timer lapse raises threat by 10%, and each 15 seconds left overdue adds 10%; unlocking a completed chunk lowers it by 15%.</p>
                     {villainThreat >= 70 && <p className="world-notice">Shadow wisps are testing your barricades. Clear them in the Bedroom or start a defense test.</p>}
                     <button type="button" className="quest-button" onClick={() => setWorldNotice(`Closet Villain threat: ${villainThreat}%. ${barricadeCount} active barricades are guarding the house.`)}>Inspect status</button>
                     <div className="booster-slots" aria-label="Boss booster slots">
-                      <strong>Booster Slots</strong>
+                      <strong>Collected Boss Boosters</strong>
+                      {BOSS_BOOSTERS.map((booster) => {
+                        const count = collectedBoosters.find((entry) => entry.type === booster.type)?.count || 0
+                        return (
+                          <div key={booster.type} className="booster-slot">
+                            <span>{booster.hotkey}</span>
+                            <span><b>{booster.name} ×{count}</b><br />{booster.effect}</span>
+                          </div>
+                        )
+                      })}
+                      <strong style={{ marginTop:8 }}>Legacy Booster Slots</strong>
                       {(worldData.boosterSlots || [null, null, null]).map((slot, index) => (
                         <label key={`booster-${index}`} className="booster-slot">
                           Slot {index + 1}
@@ -2826,7 +2937,24 @@ function App() {
                 role="img"
               >Your browser does not support HTML5 Canvas.</canvas>
               <p className="boss-controls">Pet assist: {companion.isHiding ? 'Your pet is hiding and cannot fight.' : `${petById[companion.activePetId]?.name || 'Companion'} attacks alongside you.`}</p>
-              <p className="boss-controls">Boosters equipped: {(worldData.boosterSlots || []).filter(Boolean).join(', ') || 'none'} · Retreat or press Esc to leave.</p>
+              <p className="boss-controls">Collected boosters are one-use. Click an action or press its number key (1–4).</p>
+              <div className="boss-booster-actions" aria-label="Activate boss boosters">
+                {BOSS_BOOSTERS.map((booster, index) => {
+                  const count = collectedBoosters.find((entry) => entry.type === booster.type)?.count || 0
+                  return (
+                    <button
+                      key={booster.type}
+                      type="button"
+                      className="quest-button"
+                      disabled={count === 0 || (booster.type === 'pet-rally-treat' && companion.isHiding)}
+                      onClick={() => activateBossBooster(index)}
+                    >
+                      {booster.hotkey} · {booster.name} ×{count}
+                    </button>
+                  )
+                })}
+              </div>
+              {worldNotice && <p className="boss-controls" role="status">{worldNotice}</p>}
               <button type="button" className="quest-button" onClick={() => { if (worldEngineRef.current.boss) worldEngineRef.current.boss.fireRequested = true }}>Tap to Fire</button>
             </section>
           </div>
@@ -2874,6 +3002,14 @@ function App() {
         )}
 
         {(storageError || worldData.error) && <p className="world-message storage-warning" role="status">{storageError || worldData.error}</p>}
+        {workGameOpen && (
+          <WorkSideScroller
+            difficulty={workDifficulty}
+            onLoot={collectWorkLoot}
+            onComplete={finishWorkStage}
+            onExit={() => setWorkGameOpen(false)}
+          />
+        )}
       </main>
     )
   }
@@ -3052,7 +3188,7 @@ function App() {
       <div className="quest-layout">
         <section className="quest-card task-card" aria-labelledby="task-heading">
           <h2 id="task-heading">Your quest list</h2>
-          <p className="section-lead">Choose something to work on. Inside or out, you’re in charge.</p>
+          <p className="section-lead">Choose a task to work on—inside, outside, or in your work zone.</p>
           <form onSubmit={handleAddTask}>
             <label className="field-label" htmlFor="task-title">Add a task</label>
             <div className="add-row">
@@ -3070,6 +3206,7 @@ function App() {
               >
                 <option value="inside">Inside</option>
                 <option value="outside">Outside</option>
+                <option value="work">Work</option>
               </select>
             </div>
             <button className="quest-button" type="submit" style={{ width: '100%', marginTop: 9 }}>Add task</button>
@@ -3086,7 +3223,7 @@ function App() {
                   aria-pressed={activeTaskId === task.id}
                   disabled={isRunning}
                 >
-                  <span className="task-symbol" aria-hidden="true">{task.category === 'outside' ? '🛍️' : '🏠'}</span>
+                  <span className="task-symbol" aria-hidden="true">{task.category === 'outside' ? '🛍️' : task.category === 'work' ? '💻' : '🏠'}</span>
                   <span>
                     <span className="task-name">{task.title}</span>
                     <span className="task-kind">{task.category} task</span>
@@ -3095,6 +3232,11 @@ function App() {
               </li>
             ))}
           </ul>
+          {activeTask?.category === 'work' && (
+            <button type="button" className="quest-button unlock-button" style={{ width:'100%', marginTop:10 }} onClick={launchWorkGame}>
+              ⚡ Launch Work Side-Scroller
+            </button>
+          )}
           {taskStorageError && <p className="task-storage-warning" role="status">{taskStorageError}</p>}
         </section>
 
@@ -3346,15 +3488,19 @@ function App() {
         <section className="quest-card game-card" aria-labelledby="game-heading">
           <div className="game-title-row">
             <div>
-              <h2 id="game-heading">{mode === 'outside' ? 'Cart Dash' : 'Tidy Catch'}</h2>
+              <h2 id="game-heading">{activeTask?.category === 'work' ? 'Work Side-Scroller' : mode === 'outside' ? 'Cart Dash' : 'Tidy Catch'}</h2>
               <p className="section-lead" style={{ marginBottom: 0 }}>
                 {activeTask ? `A little play while you work on “${activeTask.title}.”` : 'Choose a task to start your quest.'}
               </p>
             </div>
-            <span className="mode-pill">{mode === 'outside' ? 'Outside quest' : 'Inside quest'}</span>
+            <span className="mode-pill">{activeTask?.category === 'work' ? 'Work quest' : mode === 'outside' ? 'Outside quest' : 'Inside quest'}</span>
           </div>
 
-          <div className="canvas-locked">
+          {activeTask?.category === 'work' ? (
+            <button type="button" className="quest-button unlock-button" style={{ width:'100%', marginTop:14 }} onClick={launchWorkGame}>
+              Play Work Side-Scroller
+            </button>
+          ) : <div className="canvas-locked">
             <canvas
               ref={canvasRef}
               className="game-canvas"
@@ -3373,9 +3519,11 @@ function App() {
                 <span>Gameplay is paused. Take a breath, then unlock when you’re ready.</span>
               </div>
             )}
-          </div>
+          </div>}
           <p className="game-hint">
-            {mode === 'outside'
+            {activeTask?.category === 'work'
+              ? 'Jump over distraction bots, find high-path loot, and bring your boosters to the Closet Villain fight.'
+              : mode === 'outside'
               ? 'Move your cart with your mouse or finger to catch groceries. Watch out for the rival!'
               : 'Move your bin with your mouse or finger to catch the falling clutter.'}
           </p>
@@ -3395,6 +3543,14 @@ function App() {
           </button>
         </section>
       </div>
+      {workGameOpen && (
+        <WorkSideScroller
+          difficulty={workDifficulty}
+          onLoot={collectWorkLoot}
+          onComplete={finishWorkStage}
+          onExit={() => setWorkGameOpen(false)}
+        />
+      )}
     </main>
   )
 }
