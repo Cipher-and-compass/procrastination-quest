@@ -23,6 +23,34 @@ const roomGrid = { columns: 5, rows: 4 }
 const roomItemNames = ['Rug', 'Desk', 'Plant', 'Barricade']
 const roomItemCosts = { Rug: 15, Desk: 25, Plant: 20, Barricade: 25 }
 const worldPointsPerUnlock = 25
+const insideSpots = [
+  { id: 'pet', col: 0, row: 1, title: 'Pet Spot', action: 'Give your pet a little attention.' },
+  { id: 'closet', col: 4, row: 0, title: 'Closet Door', action: 'Face the Closet Villain and clear one tiny task.' },
+  { id: 'build', col: 2, row: 3, title: 'Barricade / Build', action: 'Choose a build tool, then tap a floor tile to place it.' },
+]
+const outsideSpots = [
+  { id: 'car', col: 0, row: 2, title: 'Car', action: 'Start the top-down driving minigame.' },
+  { id: 'errand', col: 2, row: 2, title: 'Errand Stop', action: 'Start a quick five-item pickup challenge.' },
+  { id: 'front-door', col: 4, row: 2, title: 'Front Door', action: 'Return to your inside house.' },
+]
+
+function isometricMetrics(width, height) {
+  const tileWidth = Math.min(92, ((width - 72) * 2) / (roomGrid.columns + roomGrid.rows))
+  const tileHeight = tileWidth * 0.52
+  return {
+    tileWidth,
+    tileHeight,
+    originX: width / 2,
+    originY: height * 0.29,
+  }
+}
+
+function gridToScreen(col, row, metrics) {
+  return {
+    x: metrics.originX + (col - row) * metrics.tileWidth / 2,
+    y: metrics.originY + (col + row) * metrics.tileHeight / 2,
+  }
+}
 
 function readWorldSave() {
   try {
@@ -82,10 +110,22 @@ function App() {
   const [defenseMode, setDefenseMode] = useState(false)
   const [worldScore, setWorldScore] = useState(0)
   const [worldNotice, setWorldNotice] = useState('')
+  const [worldInteraction, setWorldInteraction] = useState(null)
   const [storageError, setStorageError] = useState('')
   const canvasRef = useRef(null)
   const worldCanvasRef = useRef(null)
-  const worldEngineRef = useRef({ scene: '', hazards: [], things: [], playerX: 0.5, tokenCount: 0, spawnTime: 0 })
+  const worldEngineRef = useRef({
+    scene: '',
+    hazards: [],
+    things: [],
+    playerX: 0.5,
+    tokenCount: 0,
+    spawnTime: 0,
+    player: { col: 2, row: 3 },
+    target: null,
+    keys: new Set(),
+    activeSpot: null,
+  })
   const timerEndsAt = useRef(0)
   const nextTaskId = useRef(3)
 
