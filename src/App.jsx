@@ -6,7 +6,6 @@ import {
   gridToScreen,
   HOUSE_ROOM_IDS,
   HOUSE_ROOMS,
-  isometricMetrics,
   OUTSIDE_SPOTS as outsideSpots,
   ROOM_GRID as roomGrid,
   ROOM_ITEM_COSTS as roomItemCosts,
@@ -84,6 +83,10 @@ function isBlockingItem(item) {
   return itemType(item) === 'Desk'
     || (itemType(item) === 'Barricade'
       && (Number.isInteger(item?.durability) ? item.durability : BARRICADE_DURABILITY) > 0)
+}
+
+function isRoomDoorTile(roomId, col, row) {
+  return HOUSE_ROOMS[roomId]?.doors.some((door) => door.col === col && door.row === row) || false
 }
 
 function normalizeRoomItems(source) {
@@ -225,6 +228,7 @@ function App() {
     keys: new Set(),
     activeSpot: null,
     doorLock: null,
+    doorCooldownUntil: 0,
   })
   const timerEndsAt = useRef(0)
   const worldInteractionRef = useRef(worldInteraction)
@@ -288,11 +292,12 @@ function App() {
       setSelectedZone('map')
       setBuildMode(false)
       setDefenseMode(false)
-      engine.player = { col: 4.5, row: 3.5 }
+      engine.player = { col: 2.5, row: 2.5 }
       engine.path = []
       engine.roomId = 'living'
       engine.scene = 'inside:room:living'
       engine.doorLock = 'front-door'
+      engine.doorCooldownUntil = performance.now() + 500
       commitWorldData({ ...worldData, currentRoom: 'living', map: 'inside', zone: 'map' })
       const insideTask = tasks.find((task) => task.category === 'inside')
       if (insideTask) setActiveTaskId(insideTask.id)
@@ -320,6 +325,7 @@ function App() {
     engine.path = []
     engine.activeSpot = null
     engine.doorLock = doorId
+    engine.doorCooldownUntil = performance.now() + 500
     engine.hazards = []
     engine.spawnTime = 0
     engine.roomId = roomId
@@ -522,77 +528,63 @@ function App() {
     let previousTime = 0
     canvas.dataset.playerX = String(engine.playerX)
 
-    const drawIsometricWorld = (width, height, inside) => {
-      const metrics = isometricMetrics(width, height)
+    const drawRoomWorld = (width, height, inside) => {
+      const metrics = roomMetrics(width, height)
       const room = inside ? HOUSE_ROOMS[currentRoom] : null
       context.fillStyle = inside ? room.floor[0] : '#c9e2c1'
       context.fillRect(0, 0, width, height)
 
-      const drawDiamond = (x, y, fill, stroke = 'rgba(55, 75, 58, .24)') => {
-        context.beginPath()
-        context.moveTo(x, y - metrics.tileHeight / 2)
-        context.lineTo(x + metrics.tileWidth / 2, y)
-        context.lineTo(x, y + metrics.tileHeight / 2)
-        context.lineTo(x - metrics.tileWidth / 2, y)
-        context.closePath()
+      const drawFloorTile = (x, y, fill, stroke = 'rgba(55, 75, 58, .24)') => {
         context.fillStyle = fill
-        context.fill()
+        context.fillRect(x - metrics.tileWidth / 2, y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
         context.strokeStyle = stroke
         context.lineWidth = 1
-        context.stroke()
+        context.strokeRect(x - metrics.tileWidth / 2, y - metrics.tileHeight / 2, metrics.tileWidth, metrics.tileHeight)
+      }
+
+      const roomWidth = roomGrid.columns * metrics.tileWidth
+      const roomHeight = roomGrid.rows * metrics.tileHeight
+      const backWallHeight = Math.min(42, metrics.tileHeight * 0.78)
+      if (inside) {
+        context.fillStyle = room.wall
+        context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, backWallHeight)
+        context.fillStyle = room.wallLight
+        context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, 5)
+        context.strokeStyle = 'rgba(35, 38, 42, .24)'
+        context.lineWidth = 1
+        for (let panel = 1; panel < roomGrid.columns; panel += 1) {
+          const x = metrics.originX + panel * metrics.tileWidth
+          context.beginPath()
+          context.moveTo(x, metrics.originY - backWallHeight + 5)
+          context.lineTo(x, metrics.originY)
+          context.stroke()
+        }
       }
 
       context.fillStyle = inside ? room.floor[0] : '#a9c99f'
-      context.beginPath()
-      const corners = [
-        gridToScreen(0, 0, metrics),
-        gridToScreen(roomGrid.columns, 0, metrics),
-        gridToScreen(roomGrid.columns, roomGrid.rows, metrics),
-        gridToScreen(0, roomGrid.rows, metrics),
-      ]
-      context.moveTo(corners[0].x, corners[0].y)
-      corners.slice(1).forEach((corner) => context.lineTo(corner.x, corner.y))
-      context.closePath()
-      context.fill()
-
-      const tiles = []
+      context.fillRect(metrics.originX, metrics.originY, roomWidth, roomHeight)
       for (let row = 0; row < roomGrid.rows; row += 1) {
         for (let col = 0; col < roomGrid.columns; col += 1) {
-          tiles.push({ col, row, depth: col + row })
+          const point = gridToScreen(col + 0.5, row + 0.5, metrics)
+          const isRoad = !inside && row === 2
+          const base = inside
+            ? room.floor[(col + row) % 2]
+            : isRoad ? '#849096' : (col + row) % 2 === 0 ? '#b9d8ae' : '#afd0a5'
+          drawFloorTile(point.x, point.y, base)
         }
       }
-      tiles.sort((a, b) => a.depth - b.depth)
-      tiles.forEach(({ col, row }) => {
-        const point = gridToScreen(col + 0.5, row + 0.5, metrics)
-        const isRoad = !inside && row === 2
-        const base = inside
-          ? room.floor[(col + row) % 2]
-          : isRoad ? '#849096' : (col + row) % 2 === 0 ? '#b9d8ae' : '#afd0a5'
-        drawDiamond(point.x, point.y, base)
-      })
-
-      const backLeft = gridToScreen(0, 0, metrics)
-      const backRight = gridToScreen(roomGrid.columns, 0, metrics)
-      const frontLeft = gridToScreen(0, roomGrid.rows, metrics)
-      const frontRight = gridToScreen(roomGrid.columns, roomGrid.rows, metrics)
-      context.lineWidth = 5
-      context.strokeStyle = inside ? room.wall : '#66835e'
-      context.beginPath()
-      context.moveTo(backLeft.x, backLeft.y)
-      context.lineTo(backRight.x, backRight.y)
-      context.lineTo(frontRight.x, frontRight.y)
-      context.moveTo(backLeft.x, backLeft.y)
-      context.lineTo(frontLeft.x, frontLeft.y)
-      context.stroke()
       context.lineWidth = 2
-      context.strokeStyle = inside ? room.wallLight : 'rgba(255,255,255,.55)'
-      context.beginPath()
-      context.moveTo(backLeft.x, backLeft.y - 7)
-      context.lineTo(backRight.x, backRight.y - 7)
-      context.lineTo(frontRight.x, frontRight.y - 7)
-      context.moveTo(backLeft.x, backLeft.y - 7)
-      context.lineTo(frontLeft.x, frontLeft.y - 7)
-      context.stroke()
+      context.strokeStyle = inside ? room.wall : '#66835e'
+      context.strokeRect(metrics.originX, metrics.originY, roomWidth, roomHeight)
+      if (inside) {
+        context.fillStyle = room.wall
+        context.fillRect(metrics.originX, metrics.originY, 8, roomHeight)
+        context.fillRect(metrics.originX + roomWidth - 8, metrics.originY, 8, roomHeight)
+        context.fillStyle = room.wallLight
+        context.fillRect(metrics.originX, metrics.originY, 2, roomHeight)
+        context.fillRect(metrics.originX + roomWidth - 2, metrics.originY, 2, roomHeight)
+        context.fillRect(metrics.originX, metrics.originY - backWallHeight, roomWidth, 2)
+      }
 
       const depthObjects = []
       if (inside) {
@@ -621,7 +613,7 @@ function App() {
         if (object.type === 'door') {
           const { door } = object
           if (door.to === 'outside') {
-            drawDiamond(point.x, point.y + 3, '#d7ad72', '#fff0cc')
+            drawFloorTile(point.x, point.y, '#d7ad72', '#fff0cc')
             context.fillStyle = '#ad7651'
             context.fillRect(point.x - 14, point.y - 16, 28, 17)
             context.fillStyle = '#f5ead1'
@@ -634,16 +626,21 @@ function App() {
             context.textBaseline = 'middle'
             context.fillText('WELCOME', point.x, point.y + 10)
           } else {
+            context.fillStyle = '#d5b987'
+            context.fillRect(point.x - metrics.tileWidth * 0.34, point.y + metrics.tileHeight * 0.12, metrics.tileWidth * 0.68, metrics.tileHeight * 0.28)
+            context.strokeStyle = '#fff0cc'
+            context.lineWidth = 2
+            context.strokeRect(point.x - metrics.tileWidth * 0.34, point.y + metrics.tileHeight * 0.12, metrics.tileWidth * 0.68, metrics.tileHeight * 0.28)
             context.fillStyle = '#855f48'
-            roundedRectPath(context, point.x - 10, point.y - 19, 20, 20, 4)
+            roundedRectPath(context, point.x - 10, point.y - 22, 20, 22, 4)
             context.fill()
             context.fillStyle = '#f1dfbd'
-            context.fillRect(point.x - 7, point.y - 15, 14, 15)
+            context.fillRect(point.x - 7, point.y - 18, 14, 18)
             context.fillStyle = '#68513e'
             context.font = 'bold 8px system-ui'
             context.textAlign = 'center'
             context.textBaseline = 'middle'
-            context.fillText(door.title.toUpperCase(), point.x, point.y + 10)
+            context.fillText(door.title.toUpperCase(), point.x, point.y + metrics.tileHeight * 0.28)
           }
           return
         }
@@ -669,14 +666,17 @@ function App() {
           const type = itemType(object.item)
           const color = itemColor(object.item)
           if (type === 'Rug') {
-            drawDiamond(point.x, point.y, color, '#f4cbb4')
+            drawFloorTile(point.x, point.y, color, '#f4cbb4')
           } else if (type === 'Desk') {
+            const deskWidth = metrics.tileWidth * 0.62
+            const deskX = point.x - deskWidth / 2
+            const deskY = point.y - 18
+            context.fillStyle = '#61452f'
+            context.fillRect(deskX, deskY + 9, deskWidth, 9)
             context.fillStyle = color
-            ellipsePath(context, point.x, point.y - 9, metrics.tileWidth * 0.19, 8)
-            context.fill()
-            context.fillStyle = '#a7774d'
-            ellipsePath(context, point.x, point.y - 13, metrics.tileWidth * 0.19, 8)
-            context.fill()
+            context.fillRect(deskX, deskY, deskWidth, 9)
+            context.strokeStyle = '#493625'
+            context.strokeRect(deskX, deskY, deskWidth, 18)
           } else if (type === 'Plant') {
             context.fillStyle = '#bd7650'
             context.fillRect(point.x - 7, point.y - 12, 14, 12)
@@ -691,13 +691,12 @@ function App() {
             const durability = Number.isInteger(object.item?.durability) ? object.item.durability : BARRICADE_DURABILITY
             context.globalAlpha = durability > 0 ? 1 : 0.55
             context.fillStyle = color
-            context.beginPath()
-            context.moveTo(point.x - 15, point.y)
-            context.lineTo(point.x - 12, point.y - 15)
-            context.lineTo(point.x + 12, point.y - 15)
-            context.lineTo(point.x + 15, point.y)
-            context.closePath()
-            context.fill()
+            context.fillRect(point.x - 14, point.y - 15, 28, 15)
+            context.fillStyle = '#7b8793'
+            context.fillRect(point.x - 14, point.y - 20, 28, 5)
+            context.strokeStyle = '#444e58'
+            context.lineWidth = 1
+            context.strokeRect(point.x - 14, point.y - 20, 28, 20)
             context.fillStyle = '#eec666'
             context.fillRect(point.x - 7, point.y - 11, 5, 7)
             context.fillRect(point.x + 2, point.y - 11, 5, 7)
@@ -741,7 +740,7 @@ function App() {
       })
 
       if (defenseMode && inside) {
-        const metrics = isometricMetrics(width, height)
+        const metrics = roomMetrics(width, height)
         engine.hazards.forEach((hazard) => {
           const point = gridToScreen(hazard.col, hazard.row, metrics)
           context.fillStyle = '#d55350'
@@ -867,10 +866,10 @@ function App() {
         const player = engine.player
         let dc = 0
         let dr = 0
-        if (engine.keys.has('ArrowUp') || engine.keys.has('w')) { dc -= 1; dr -= 1 }
-        if (engine.keys.has('ArrowDown') || engine.keys.has('s')) { dc += 1; dr += 1 }
-        if (engine.keys.has('ArrowLeft') || engine.keys.has('a')) { dc -= 1; dr += 1 }
-        if (engine.keys.has('ArrowRight') || engine.keys.has('d')) { dc += 1; dr -= 1 }
+        if (engine.keys.has('ArrowUp') || engine.keys.has('w')) dr -= 1
+        if (engine.keys.has('ArrowDown') || engine.keys.has('s')) dr += 1
+        if (engine.keys.has('ArrowLeft') || engine.keys.has('a')) dc -= 1
+        if (engine.keys.has('ArrowRight') || engine.keys.has('d')) dc += 1
         const keyboardWalking = dc !== 0 || dr !== 0
         if (keyboardWalking) {
           engine.path = []
@@ -898,6 +897,9 @@ function App() {
         const isBlocked = (col, row) => {
           if (col < 0.5 || col > roomGrid.columns - 0.5 || row < 0.5 || row > roomGrid.rows - 0.5) return true
           if (worldMap !== 'inside') return false
+          const colIndex = Math.floor(col)
+          const rowIndex = Math.floor(row)
+          if (isRoomDoorTile(currentRoom, colIndex, rowIndex)) return false
           const item = roomItems[`${Math.floor(col)}:${Math.floor(row)}`]
           return isBlockingItem(item)
         }
@@ -909,11 +911,12 @@ function App() {
         if (worldMap === 'inside') {
           const roomDoors = HOUSE_ROOMS[currentRoom].doors
           const lockedDoor = roomDoors.find((door) => door.id === engine.doorLock)
-          if (lockedDoor && Math.hypot(
+          const cooldownComplete = performance.now() >= engine.doorCooldownUntil
+          if (lockedDoor && cooldownComplete && Math.hypot(
             player.col - (lockedDoor.col + 0.5),
             player.row - (lockedDoor.row + 0.5),
           ) > 0.7) engine.doorLock = null
-          const reachedDoor = engine.doorLock
+          const reachedDoor = !cooldownComplete || engine.doorLock
             ? null
             : roomDoors.find((door) => Math.hypot(
               player.col - (door.col + 0.5),
@@ -989,11 +992,11 @@ function App() {
           }
           return true
         })
-        drawIsometricWorld(width, height, true)
+        drawRoomWorld(width, height, true)
       } else if (selectedZone === 'map') {
-        drawIsometricWorld(width, height, false)
+        drawRoomWorld(width, height, false)
       } else if (selectedZone === 'home') {
-        drawIsometricWorld(width, height, true)
+        drawRoomWorld(width, height, true)
       } else {
         drawZoneGame(width, height, elapsed, timestamp)
       }
@@ -1157,6 +1160,7 @@ function App() {
       setCurrentRoom('living')
       worldEngineRef.current.player = { col: 2.5, row: 2 }
       worldEngineRef.current.roomId = 'living'
+      worldEngineRef.current.doorCooldownUntil = 0
     }
     setSelectedZone('map')
     setDefenseMode(false)
@@ -1177,6 +1181,7 @@ function App() {
     engine.activeSpot = null
     engine.roomId = roomId
     engine.doorLock = null
+    engine.doorCooldownUntil = 0
     setWorldInteraction(null)
     commitWorldData({ ...worldData, currentRoom: roomId })
     setWorldNotice(`Entered ${HOUSE_ROOMS[roomId].name}.`)
@@ -1203,7 +1208,7 @@ function App() {
     if (worldMap === 'inside') {
       if (defenseMode) {
         const engine = worldEngineRef.current
-        const metrics = isometricMetrics(rect.width, rect.height)
+        const metrics = roomMetrics(rect.width, rect.height)
         const hazardIndex = engine.hazards.findIndex((hazard) => (
           (() => {
             const point = gridToScreen(hazard.col, hazard.row, metrics)
@@ -1221,7 +1226,7 @@ function App() {
     }
 
     if (selectedZone !== 'map') return
-    const metrics = isometricMetrics(rect.width, rect.height)
+    const metrics = roomMetrics(rect.width, rect.height)
     const { col, row } = screenToGrid(x, y, metrics)
     if (col < 0 || col >= roomGrid.columns || row < 0 || row >= roomGrid.rows) return
     const column = Math.floor(col)
@@ -1338,6 +1343,7 @@ function App() {
 
     const blocked = (targetCol, targetRow) => {
       if (worldMap !== 'inside') return false
+      if (isRoomDoorTile(currentRoom, targetCol, targetRow)) return false
       const item = roomItems[`${targetCol}:${targetRow}`]
       return isBlockingItem(item)
     }
@@ -1370,10 +1376,10 @@ function App() {
 
   function walkOneTile(direction) {
     const offsets = {
-      up: [-1, -1],
-      down: [1, 1],
-      left: [-1, 1],
-      right: [1, -1],
+      up: [0, -1],
+      down: [0, 1],
+      left: [-1, 0],
+      right: [1, 0],
     }
     const [dc, dr] = offsets[direction]
     const engine = worldEngineRef.current
@@ -1384,6 +1390,7 @@ function App() {
     const target = { col: start.col + dc, row: start.row + dr }
     const blocked = (col, row) => {
       if (worldMap !== 'inside') return false
+      if (isRoomDoorTile(currentRoom, col, row)) return false
       const item = roomItems[`${col}:${row}`]
       return isBlockingItem(item)
     }
@@ -1754,7 +1761,7 @@ function App() {
                     tabIndex={0}
                     onPointerMove={handleWorldPointerMove}
                     onPointerDown={handleWorldPointerDown}
-                    aria-label="Isometric top-down house. Move the character with arrows, WASD, the D-pad, or tap a floor tile."
+                    aria-label="Straight-aligned top-down house. Move the character with arrows, WASD, the D-pad, or tap a floor tile."
                     role="img"
                   >
                     Your browser does not support HTML5 Canvas.
@@ -1854,7 +1861,7 @@ function App() {
                       className="world-canvas outside-map-canvas"
                       tabIndex={0}
                       onPointerDown={handleWorldPointerDown}
-                      aria-label="Isometric outside world map with Car, Errand Stop, and Front Door locations."
+                      aria-label="Straight-aligned outside map with Car, Errand Stop, and Front Door locations."
                       role="img"
                     >
                       Your browser does not support HTML5 Canvas.

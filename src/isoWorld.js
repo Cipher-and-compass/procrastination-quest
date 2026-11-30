@@ -16,10 +16,10 @@ export const HOUSE_ROOMS = {
       { id: 'build', col: 3, row: 3, title: 'Build / Barricade', action: 'Open Build mode to place or remove room items.' },
     ],
     doors: [
-      { id: 'bedroom-door', title: 'Bedroom', col: 4, row: 0, to: 'bedroom', toCol: 4, toRow: 0 },
-      { id: 'bathroom-door', title: 'Bathroom', col: 4, row: 2, to: 'bathroom', toCol: 4, toRow: 3 },
-      { id: 'kitchen-door', title: 'Kitchen', col: 0, row: 0, to: 'kitchen', toCol: 0, toRow: 0 },
-      { id: 'front-door', title: 'Front Door', col: 4, row: 3, to: 'outside', toCol: 2, toRow: 3 },
+      { id: 'bedroom-door', title: 'Bedroom', col: 4, row: 0, to: 'bedroom', toCol: 1, toRow: 1 },
+      { id: 'bathroom-door', title: 'Bathroom', col: 4, row: 2, to: 'bathroom', toCol: 1, toRow: 2 },
+      { id: 'kitchen-door', title: 'Kitchen', col: 0, row: 0, to: 'kitchen', toCol: 3, toRow: 1 },
+      { id: 'front-door', title: 'Front Door', col: 2, row: 3, to: 'outside', toCol: 4, toRow: 2 },
     ],
   },
   bedroom: {
@@ -31,7 +31,7 @@ export const HOUSE_ROOMS = {
       { id: 'closet', col: 1, row: 0, title: 'Closet Door', action: 'Inspect the Closet Villain’s current threat level.' },
     ],
     doors: [
-      { id: 'bedroom-door', title: 'Living Room', col: 4, row: 0, to: 'living', toCol: 4, toRow: 0 },
+      { id: 'bedroom-door', title: 'Living Room', col: 0, row: 1, to: 'living', toCol: 3, toRow: 0 },
     ],
   },
   bathroom: {
@@ -43,7 +43,7 @@ export const HOUSE_ROOMS = {
       { id: 'self-care', col: 1, row: 1, title: 'Sink / Self-Care', action: 'Take a moment for a small self-care boost.' },
     ],
     doors: [
-      { id: 'bathroom-door', title: 'Living Room', col: 4, row: 3, to: 'living', toCol: 4, toRow: 2 },
+      { id: 'bathroom-door', title: 'Living Room', col: 0, row: 2, to: 'living', toCol: 3, toRow: 2 },
     ],
   },
   kitchen: {
@@ -55,7 +55,7 @@ export const HOUSE_ROOMS = {
       { id: 'prep-counter', col: 3, row: 0, title: 'Prep Counter', action: 'Check the counter and plan a small next step.' },
     ],
     doors: [
-      { id: 'kitchen-door', title: 'Living Room', col: 0, row: 0, to: 'living', toCol: 0, toRow: 0 },
+      { id: 'kitchen-door', title: 'Living Room', col: 4, row: 1, to: 'living', toCol: 1, toRow: 0 },
     ],
   },
 }
@@ -74,42 +74,35 @@ export function makeEmptyHouseRooms() {
   }]))
 }
 
-export function isometricMetrics(width, height) {
+export function roomMetrics(width, height) {
   const safeWidth = Number.isFinite(width) && width > 0 ? width : 320
   const safeHeight = Number.isFinite(height) && height > 0 ? height : 300
   const horizontalSpace = Math.max(1, safeWidth - 32)
-  const tileWidth = Math.max(1, Math.min(
-    92,
-    horizontalSpace / ROOM_GRID.columns,
-    horizontalSpace / ROOM_GRID.rows,
-    (horizontalSpace * 2) / (ROOM_GRID.columns + ROOM_GRID.rows),
-  ))
-  const tileHeight = tileWidth * 0.52
+  const tileWidth = Math.max(1, Math.min(92, horizontalSpace / ROOM_GRID.columns))
+  const tileHeight = Math.max(24, Math.min(54, (safeHeight - 80) / ROOM_GRID.rows))
   return {
     tileWidth,
     tileHeight,
-    originX: safeWidth / 2 + (ROOM_GRID.rows - ROOM_GRID.columns) * tileWidth / 2,
-    originY: safeHeight - 44 - (ROOM_GRID.columns + ROOM_GRID.rows) * tileHeight / 2,
+    originX: (safeWidth - ROOM_GRID.columns * tileWidth) / 2,
+    originY: safeHeight - 30 - ROOM_GRID.rows * tileHeight,
   }
 }
 
 export function gridToScreen(col, row, metrics) {
-  const safeMetrics = metrics || isometricMetrics(320, 300)
+  const safeMetrics = metrics || roomMetrics(320, 300)
   const safeCol = Number.isFinite(col) ? col : 0
   const safeRow = Number.isFinite(row) ? row : 0
   return {
-    x: safeMetrics.originX + (safeCol - safeRow) * safeMetrics.tileWidth / 2,
-    y: safeMetrics.originY + (safeCol + safeRow) * safeMetrics.tileHeight / 2,
+    x: safeMetrics.originX + safeCol * safeMetrics.tileWidth,
+    y: safeMetrics.originY + safeRow * safeMetrics.tileHeight,
   }
 }
 
 export function screenToGrid(x, y, metrics) {
-  const safeMetrics = metrics || isometricMetrics(320, 300)
-  const screenX = (x - safeMetrics.originX) / (safeMetrics.tileWidth / 2)
-  const screenY = (y - safeMetrics.originY) / (safeMetrics.tileHeight / 2)
+  const safeMetrics = metrics || roomMetrics(320, 300)
   return {
-    col: (screenX + screenY) / 2,
-    row: (screenY - screenX) / 2,
+    col: (x - safeMetrics.originX) / safeMetrics.tileWidth,
+    row: (y - safeMetrics.originY) / safeMetrics.tileHeight,
   }
 }
 
